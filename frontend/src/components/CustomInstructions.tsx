@@ -1,6 +1,11 @@
 "use client";
 
-import { LANGUAGES, STYLE_PRESETS, TONES } from "../lib/types";
+import {
+  LANGUAGES,
+  MAX_CUSTOM_INSTRUCTIONS_LENGTH,
+  STYLE_PRESETS,
+  TONES,
+} from "../lib/types";
 
 export interface CustomInstructionsValue {
   customInstructions: string;
@@ -70,7 +75,7 @@ export default function CustomInstructions({
   idPrefix = "ci",
   defaultOpen = false,
 }: CustomInstructionsProps): React.ReactElement {
-  const remaining = 500 - value.customInstructions.length;
+  const remaining = MAX_CUSTOM_INSTRUCTIONS_LENGTH - value.customInstructions.length;
   const hasCustom = value.customInstructions.trim().length > 0 || value.stylePreset.trim().length > 0;
   const summaryText = hasCustom
     ? `Story style — ${value.stylePreset || "custom"} ✓`
@@ -92,12 +97,12 @@ export default function CustomInstructions({
           onChange={(e) =>
             onChange({
               ...value,
-              customInstructions: e.target.value.slice(0, 500),
+              customInstructions: e.target.value.slice(0, MAX_CUSTOM_INSTRUCTIONS_LENGTH),
             })
           }
           placeholder="Example: fast-paced, funny, ends with a twist"
           rows={3}
-          maxLength={500}
+          maxLength={MAX_CUSTOM_INSTRUCTIONS_LENGTH}
           aria-describedby={`${idPrefix}-counter`}
           style={{ ...CONTROL_STYLE, resize: "vertical", lineHeight: 1.5 }}
         />
@@ -106,7 +111,7 @@ export default function CustomInstructions({
           aria-live="polite"
           style={{ color: THEME.muted, fontSize: 12, margin: 0 }}
         >
-          {value.customInstructions.length}/500 ({remaining} left)
+          {value.customInstructions.length}/{MAX_CUSTOM_INSTRUCTIONS_LENGTH} ({remaining} left)
         </p>
       </div>
 

@@ -21,6 +21,7 @@ import {
   type SceneImageInput,
 } from "./images";
 import { CLOUDFLARE_DEFAULT_MODEL, CLOUDFLARE_DEFAULT_STEPS, normalizeImageSteps } from "./cloudflare";
+import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./types";
 
 // Deploy (frontend-only, Vercel): same-origin Next.js Route Handlers.
 // This constant stays "" so buildUrl() yields relative /api/* paths.
@@ -490,7 +491,7 @@ export async function generateScriptWithOptions(
     typeof options.customInstructions === "string" &&
     options.customInstructions.trim().length > 0
   ) {
-    body.custom_instructions = options.customInstructions.trim().slice(0, 500);
+    body.custom_instructions = options.customInstructions.trim().slice(0, MAX_CUSTOM_INSTRUCTIONS_LENGTH);
   }
   if (
     typeof options.stylePreset === "string" &&
@@ -654,7 +655,7 @@ export async function regenerateScriptScene(
         narration: params.narration,
         image_prompt: params.imagePrompt,
         video_id: params.videoId,
-        custom_instructions: params.customInstructions?.trim().slice(0, 500) || undefined,
+        custom_instructions: params.customInstructions?.trim().slice(0, MAX_CUSTOM_INSTRUCTIONS_LENGTH) || undefined,
         style_preset: params.stylePreset?.trim().slice(0, 100) || undefined,
         tone: params.tone?.trim().slice(0, 100) || undefined,
         language: params.language?.trim().slice(0, 100) || undefined,

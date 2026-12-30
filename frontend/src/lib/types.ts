@@ -30,7 +30,7 @@ export const MIN_SCENE_DURATION = 3;
 export const MAX_SCENE_DURATION = 6;
 
 /** Max free-text creator instructions (UI counter + backend trims to this). */
-export const MAX_CUSTOM_INSTRUCTIONS_LENGTH = 500;
+export const MAX_CUSTOM_INSTRUCTIONS_LENGTH = 2000;
 
 export const STYLE_PRESETS = [
   "cinematic",

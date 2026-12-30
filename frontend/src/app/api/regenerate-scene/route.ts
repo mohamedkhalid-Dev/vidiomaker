@@ -18,6 +18,7 @@
 
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "../../../lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic"; // per-request Authorization header
@@ -139,7 +140,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   const aspectRaw = typeof body.aspect === "string" ? body.aspect : "1080x1920";
   const aspect: Aspect = (ASPECTS as readonly string[]).includes(aspectRaw) ? (aspectRaw as Aspect) : "1080x1920";
   const negativePrompt = cleanShort(body.negativePrompt ?? body.negative_prompt ?? null, 500);
-  const customInstructions = cleanShort(body.customInstructions ?? body.custom_instructions ?? null, 500);
+  const customInstructions = cleanShort(body.customInstructions ?? body.custom_instructions ?? null, MAX_CUSTOM_INSTRUCTIONS_LENGTH);
   const stylePreset = cleanShort(body.stylePreset ?? body.style_preset ?? null, 100);
   const tone = cleanShort(body.tone ?? null, 100);
   const language = cleanShort(body.language ?? null, 100);

@@ -8,6 +8,7 @@ import {
   statusToUserMessage,
   toUserMessage,
 } from "./errors";
+import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./types";
 
 export interface OpenRouterModelPricing {
   prompt: string;
@@ -189,7 +190,7 @@ export async function generateScript(
     typeof options.customInstructions === "string" &&
     options.customInstructions.trim().length > 0
   ) {
-    body.custom_instructions = options.customInstructions.trim().slice(0, 500);
+    body.custom_instructions = options.customInstructions.trim().slice(0, MAX_CUSTOM_INSTRUCTIONS_LENGTH);
   }
   if (
     typeof options.stylePreset === "string" &&
