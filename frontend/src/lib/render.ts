@@ -46,6 +46,7 @@
  *     strokeText driven by rAF timestamps, with no DOM reads per frame.
  */
 
+import { normalizeCaptionColor } from "./branding";
 import {
   normalizeTextLayout,
   type SceneTextLayout,
@@ -81,6 +82,18 @@ export interface RenderVideoClientOptions {
   onMimeWarning?: (warning: string | null) => void;
   /** Override the default bitrate (bits/sec). Defaults: 8M vertical / 10M horiz. */
   videoBitsPerSecond?: number;
+  /**
+   * User-chosen caption/font color (#RGB/#RRGGBB; normalized via
+   * normalizeCaptionColor, invalid = white). Fill only — the stroke flips
+   * white/black by luminance so dark text stays readable on the backdrop.
+   */
+  captionColor?: string;
+  /**
+   * User logo as a data: URL, drawn top-right on the FIRST scene only
+   * (scene index 0). Decoded best-effort: a broken logo never fails the
+   * render (warns and continues without it).
+   */
+  logoDataUrl?: string | null;
 }
 
 export const RENDER_FPS = 25;
@@ -507,12 +520,30 @@ export function placedCaptionGeometry(
 }
 
 /**
+ * WCAG relative luminance of a normalized #RRGGBB color (0 black → 1 white).
+ * Pure. Used only to pick the caption stroke: dark fills get a white stroke
+ * so they stay readable on the dark backdrop; light fills keep black.
+ */
+function relativeLuminance(hexColor: string): number {
+  const linear = (start: number): number => {
+    const c = parseInt(hexColor.slice(start, start + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+}
+
+/**
  * Draw pre-wrapped caption lines at the AI-decided placement
  * (layoutInput omitted = legacy bottom-center) with a translucent backdrop,
  * black stroke + white fill per line. The caller MUST invoke this AFTER the
  * Ken Burns image draw on an identity transform so text stays locked at its
  * placement (never zooming/panning with the image). Contrast on bright
  * images comes from the rgba(0,0,0,0.55) backdrop + stroke. No-op for [].
+ *
+ * `captionColor` (#RGB/#RRGGBB) overrides the white fill (invalid/omitted =
+ * white). When the normalized color is dark (relative luminance < 0.35) the
+ * stroke flips to white so dark text stays readable on the dark backdrop;
+ * otherwise the black stroke is kept. Backdrop/shadow behavior is unchanged.
  */
 export function drawCaptionLines(
   ctx: CanvasRenderingContext2D,
@@ -520,6 +551,7 @@ export function drawCaptionLines(
   width: number,
   height: number,
   layoutInput?: unknown,
+  captionColor?: string,
 ): void {
   if (lines.length === 0) return;
   ctx.save();
@@ -541,8 +573,9 @@ export function drawCaptionLines(
     paintBackdrop(ctx, geo.boxX, geo.boxY, geo.boxW, geo.boxH);
   }
   ctx.lineWidth = Math.max(4, geo.fontSize / 10);
-  ctx.strokeStyle = "black";
-  ctx.fillStyle = "white";
+  const fillColor = normalizeCaptionColor(captionColor);
+  ctx.strokeStyle = relativeLuminance(fillColor) < 0.35 ? "white" : "black";
+  ctx.fillStyle = fillColor;
   lines.forEach((line, i) => {
     const y = geo.boxY + geo.padY + (i + 1) * geo.lineHeight;
     ctx.strokeText(line, geo.textX, y);
@@ -564,6 +597,7 @@ export function drawCaption(
   width: number,
   height: number,
   layoutInput?: unknown,
+  captionColor?: string,
 ): string[] {
   const clean = cleanCaptionText(narration ?? "");
   if (clean.length === 0) return [];
@@ -576,8 +610,69 @@ export function drawCaption(
   ctx.lineJoin = "round";
   const lines = wrapCaptionLines(ctx, clean, geo.maxWidth, layout.maxLines);
   ctx.restore();
-  drawCaptionLines(ctx, lines, width, height, layout);
+  drawCaptionLines(ctx, lines, width, height, layout, captionColor);
   return lines;
+}
+
+/* ------------------------- Logo overlay (first scene) ------------------------- */
+
+/** Pixel rect for the top-right logo on a frame. */
+export interface LogoRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Top-right logo geometry: margin = max(16, frameW·3%), target width =
+ * min(frameW·22%, 280px), aspect preserved, height capped at frameH·18%
+ * (shrunk to fit that cap when needed). Zero/negative/non-finite inputs →
+ * an empty rect. Pure — unit-testable, mirrors the preview overlay.
+ */
+export function logoRect(
+  frameW: number,
+  frameH: number,
+  imgW: number,
+  imgH: number,
+): LogoRect {
+  const empty: LogoRect = { x: 0, y: 0, w: 0, h: 0 };
+  if (
+    ![frameW, frameH, imgW, imgH].every(
+      (n) => typeof n === "number" && Number.isFinite(n) && n > 0,
+    )
+  ) {
+    return empty;
+  }
+  const margin = Math.max(16, frameW * 0.03);
+  let w = Math.min(frameW * 0.22, 280);
+  let h = (w * imgH) / imgW;
+  const maxH = frameH * 0.18;
+  if (h > maxH) {
+    h = maxH;
+    w = (h * imgW) / imgH;
+  }
+  return { x: frameW - margin - w, y: margin, w, h };
+}
+
+/**
+ * Draw `logo` at the top-right of a WxH frame (see logoRect). No-op for a
+ * nullish or zero-size logo. Draws in the CURRENT transform — callers MUST
+ * invoke this on an identity transform (after drawKenBurnsFrame), exactly
+ * like drawCaptionLines, so the logo stays locked and never zooms with the
+ * scene image. Accepts any `{width, height}` drawable (ImageBitmap,
+ * HTMLImageElement, …).
+ */
+export function drawLogoTopRight(
+  ctx: CanvasRenderingContext2D,
+  logo: { width: number; height: number } | null | undefined,
+  frameW: number,
+  frameH: number,
+): void {
+  if (!logo || !(logo.width > 0) || !(logo.height > 0)) return;
+  const rect = logoRect(frameW, frameH, logo.width, logo.height);
+  if (!(rect.w > 0) || !(rect.h > 0)) return;
+  ctx.drawImage(logo as CanvasImageSource, rect.x, rect.y, rect.w, rect.h);
 }
 
 /* ------------------------- Ken Burns (Canvas) ------------------------- */
@@ -817,6 +912,12 @@ export async function renderVideoClient(
   const count = scenes.length;
   const durations = scenes.map((s) => clampDuration(s?.duration));
   const totalDuration = durations.reduce((a, b) => a + b, 0);
+  // User caption color, normalized once (invalid/omitted = white); every
+  // caption draw in this render passes it through.
+  const captionColor = normalizeCaptionColor(options.captionColor);
+  // User logo bitmap (first scene only); declared here so the finally
+  // cleanup below can close it alongside the scene bitmaps on any path.
+  let logoBitmap: ImageBitmap | null = null;
 
   const report = (p: number): void => {
     options.onProgress?.(Math.max(0, Math.min(100, Math.round(p))));
@@ -826,6 +927,26 @@ export async function renderVideoClient(
   // 1. Decode all scene stills up-front (sequential — flat mobile memory).
   const bitmaps: ImageBitmap[] = [];
   try {
+    // Load the user logo ONCE (data: URL → Blob → ImageBitmap; CORS-safe for
+    // data: URLs). Best-effort: a broken logo must NEVER fail the render —
+    // warn and continue with no logo.
+    if (
+      typeof options.logoDataUrl === "string" &&
+      options.logoDataUrl.trim().length > 0
+    ) {
+      try {
+        const res = await fetch(options.logoDataUrl);
+        if (!res.ok) throw new Error(`logo fetch failed (${res.status})`);
+        logoBitmap = await decodeToBitmap(await res.blob());
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          "[render] user logo could not be decoded — rendering without it.",
+          err,
+        );
+        logoBitmap = null;
+      }
+    }
     for (let i = 0; i < count; i += 1) {
       throwIfAborted(options.signal);
       const url = (scenes[i]?.imageUrl ?? "").trim();
@@ -994,10 +1115,14 @@ export async function renderVideoClient(
       // drop the first ~100ms otherwise, which could eat the opening caption).
       drawKenBurnsFrame(ctx, bitmaps[0], 0, 0, width, height);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      // Logo on the FIRST scene only, right after the image (identity
+      // transform), then the caption last. A top-placed AI caption backdrop
+      // may rarely overlap the logo area — acceptable.
+      if (logoBitmap) drawLogoTopRight(ctx, logoBitmap, width, height);
       if (sceneLines[0].length > 0) {
-        drawCaptionLines(ctx, sceneLines[0], width, height, sceneLayouts[0]);
+        drawCaptionLines(ctx, sceneLines[0], width, height, sceneLayouts[0], captionColor);
       } else {
-        drawCaption(ctx, scenes[0]?.narration ?? "", width, height, sceneLayouts[0]);
+        drawCaption(ctx, scenes[0]?.narration ?? "", width, height, sceneLayouts[0], captionColor);
       }
       recorder.start(250);
       report(10);
@@ -1029,11 +1154,16 @@ export async function renderVideoClient(
           // locked at the AI-designated placement, never zooming.
           drawKenBurnsFrame(ctx, bitmaps[i], i, p, width, height);
           ctx.setTransform(1, 0, 0, 1, 0, 0);
+          // Logo: FIRST scene (i === 0) only, right after the image on the
+          // identity transform, then the caption last (see pre-paint note).
+          if (i === 0 && logoBitmap) {
+            drawLogoTopRight(ctx, logoBitmap, width, height);
+          }
           if (sceneLines[i].length > 0) {
-            drawCaptionLines(ctx, sceneLines[i], width, height, sceneLayouts[i]);
+            drawCaptionLines(ctx, sceneLines[i], width, height, sceneLayouts[i], captionColor);
           } else {
             // Live re-wrap fallback (covers fonts loading after pre-wrap).
-            drawCaption(ctx, scenes[i]?.narration ?? "", width, height, sceneLayouts[i]);
+            drawCaption(ctx, scenes[i]?.narration ?? "", width, height, sceneLayouts[i], captionColor);
           }
           const overall =
             (performance.now() - renderStart) / 1000 / totalDuration;
@@ -1089,6 +1219,14 @@ export async function renderVideoClient(
       } catch {
         // Ignore — decode-time resource already released.
       }
+    }
+    if (logoBitmap) {
+      try {
+        if (typeof logoBitmap.close === "function") logoBitmap.close();
+      } catch {
+        // Ignore — decode-time resource already released.
+      }
+      logoBitmap = null;
     }
   }
 }

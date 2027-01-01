@@ -12,6 +12,7 @@ import {
   toUserMessage,
 } from "./errors";
 import { renderVideoClient, type RenderAspect, type RenderSceneInput } from "./render";
+import { loadBrandingSettings } from "./branding";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import {
   generateAllSceneImages,
@@ -924,6 +925,16 @@ export interface StartRenderOptions {
   signal?: AbortSignal;
   /** 0–100 local encode progress (Supabase progress writes are throttled). */
   onProgress?: (progress: number) => void;
+  /**
+   * User-chosen caption/font color (#RGB/#RRGGBB) burned into the MP4 by
+   * renderVideoClient (invalid/omitted = white).
+   */
+  captionColor?: string;
+  /**
+   * User logo as a data: URL, drawn top-right on the first scene only in
+   * the MP4 (best-effort — a broken logo never fails the render).
+   */
+  logoDataUrl?: string | null;
 }
 
 /**
@@ -976,6 +987,14 @@ export async function startRender(
     }
   };
 
+  // Branding defaults: explicit options win (logoDataUrl null = no logo);
+  // omitted values fall back to the Settings-stored color/logo so every
+  // render path (wizard, History Regenerate) burns the same branding.
+  const branding =
+    options.captionColor === undefined || options.logoDataUrl === undefined
+      ? loadBrandingSettings()
+      : null;
+
   let blob: Blob;
   try {
     blob = await renderVideoClient({
@@ -984,6 +1003,11 @@ export async function startRender(
       audioUrls: options.audioUrls,
       signal: options.signal,
       onProgress: pushProgress,
+      captionColor: options.captionColor ?? branding?.captionColor,
+      logoDataUrl:
+        options.logoDataUrl === undefined
+          ? (branding?.logoDataUrl ?? null)
+          : options.logoDataUrl,
     });
   } catch (err) {
     const message =

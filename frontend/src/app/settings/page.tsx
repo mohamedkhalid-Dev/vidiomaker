@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import SettingsApiKey, { SettingsPrefs } from "../../components/SettingsApiKey";
 import SettingsCloudflare from "../../components/SettingsCloudflare";
 import SettingsCustomInstructions from "../../components/SettingsCustomInstructions";
+import SettingsBranding from "../../components/SettingsBranding";
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -26,7 +27,7 @@ export const metadata: Metadata = {
 
 /**
  * /settings — server component (SEO metadata) rendering client islands.
- * Grouped into 3 sections: 1 API Key · 2 Images · 3 Defaults.
+ * Grouped into 4 sections: 1 API Key · 2 Images · 3 Defaults · 4 Branding.
  * Black/grey theme, responsive mobile-first (single column, ≥44px targets).
  */
 export default function SettingsPage(): React.ReactElement {
@@ -49,7 +50,7 @@ export default function SettingsPage(): React.ReactElement {
       <div>
         <h1 style={{ color: "#D4D4D4", margin: "0 0 8px", fontSize: 24 }}>Settings</h1>
         <p style={{ color: "#808080", margin: 0, fontSize: 15, lineHeight: 1.6 }}>
-          Three quick sections — key, images, defaults. Everything stays in this
+          Four quick sections — key, images, defaults, branding. Everything stays in this
           browser unless noted.
         </p>
       </div>
@@ -68,6 +69,11 @@ export default function SettingsPage(): React.ReactElement {
         <p style={sub}>Model, aspect, and creative defaults for new videos.</p>
         <SettingsPrefs />
         <SettingsCustomInstructions />
+      </div>
+      <div aria-label="4 — Branding (caption color & logo)" style={{ display: "grid", gap: 12 }}>
+        <h2 style={h2}>4 — Branding (caption color &amp; logo)</h2>
+        <p style={sub}>Caption font color and the logo shown on your first image.</p>
+        <SettingsBranding />
       </div>
       <p style={{ color: "#808080", fontSize: 13, margin: 0, lineHeight: 1.6 }}>
         Keys are sent per request via POST body / Authorization header only — never in URLs —

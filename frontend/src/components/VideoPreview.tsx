@@ -7,6 +7,11 @@ import {
   pollVideoStatus,
   startRender,
 } from "../lib/api";
+import {
+  BRANDING_CHANGED_EVENT,
+  DEFAULT_CAPTION_COLOR,
+  loadBrandingSettings,
+} from "../lib/branding";
 import { isRateLimitedMessage } from "../lib/errors";
 import type { RenderSceneInput } from "../lib/render";
 import ErrorAlert from "./ErrorAlert";
@@ -60,6 +65,21 @@ export interface VideoPreviewProps {
   pollIntervalMs?: number;
   onStatusChange?: (status: string) => void;
   onVideoUrl?: (url: string | null) => void;
+  /**
+   * Caption fill color. Explicit value wins; `undefined` falls back to the
+   * stored branding settings (Settings page), refreshed live on
+   * BRANDING_CHANGED_EVENT. Forwarded to the preview canvas AND to
+   * startRender so the MP4 matches the preview.
+   */
+  captionColor?: string;
+  /**
+   * Logo data URL for the top-right of the FIRST scene. Explicit string
+   * wins; `null` explicitly means "no logo" (never falls back);
+   * `undefined` falls back to the stored branding settings. Forwarded to
+   * SceneCaptionCanvas (which gates on sceneIdx === 0 internally) and to
+   * startRender.
+   */
+  logoDataUrl?: string | null;
 }
 
 const TERMINAL_STATUSES = new Set(["done", "failed"]);
@@ -128,6 +148,8 @@ export default function VideoPreview({
   pollIntervalMs = VIDEO_STATUS_POLL_INTERVAL_MS,
   onStatusChange,
   onVideoUrl,
+  captionColor,
+  logoDataUrl,
 }: VideoPreviewProps) {
   const horizontal = aspect === "1920x1080";
   const stills = Array.isArray(images)
@@ -149,6 +171,40 @@ export default function VideoPreview({
   const [sceneLog, setSceneLog] = useState<string | null>(null);
   const pollController = useRef<AbortController | null>(null);
   const autoStarted = useRef(false);
+
+  // Branding defaults (caption color + first-scene logo) from Settings:
+  // loaded on mount and refreshed on BRANDING_CHANGED_EVENT so changes
+  // reflect in the preview (and the next render) without a remount. An
+  // explicit prop always wins; for the logo, explicit `null` means "no
+  // logo" and must NOT fall back (only `undefined` falls back).
+  const [storedBranding, setStoredBranding] = useState<{
+    captionColor: string;
+    logoDataUrl: string | null;
+  }>(() => {
+    try {
+      return loadBrandingSettings();
+    } catch {
+      return { captionColor: DEFAULT_CAPTION_COLOR, logoDataUrl: null };
+    }
+  });
+
+  useEffect(() => {
+    const refresh = (): void => {
+      try {
+        setStoredBranding(loadBrandingSettings());
+      } catch {
+        // Keep last-known/default branding; preview must never break.
+      }
+    };
+    refresh();
+    window.addEventListener(BRANDING_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(BRANDING_CHANGED_EVENT, refresh);
+  }, []);
+
+  const resolvedCaptionColor =
+    captionColor !== undefined ? captionColor : storedBranding.captionColor;
+  const resolvedLogoDataUrl =
+    logoDataUrl !== undefined ? logoDataUrl : storedBranding.logoDataUrl;
 
   const applyUpdate = useCallback(
     (nextStatus: string, nextUrl: string | null, message: string | null) => {
@@ -282,6 +338,10 @@ export default function VideoPreview({
       const snapshot = await startRender(videoId, {
         aspect,
         scenes: renderScenes,
+        // Same resolved branding as the live preview, so the final MP4
+        // matches what the user sees (caption color + first-scene logo).
+        captionColor: resolvedCaptionColor,
+        logoDataUrl: resolvedLogoDataUrl,
         onProgress: (value) => setProgress(value),
       });
       setProgress(100);
@@ -305,7 +365,15 @@ export default function VideoPreview({
     } finally {
       setActionBusy(false);
     }
-  }, [videoId, applyUpdate, aspect, scenes, stills]);
+  }, [
+    videoId,
+    applyUpdate,
+    aspect,
+    scenes,
+    stills,
+    resolvedCaptionColor,
+    resolvedLogoDataUrl,
+  ]);
 
   // Optional auto-start (wizard "Render on entering step" flows).
   useEffect(() => {
@@ -373,6 +441,11 @@ export default function VideoPreview({
             }
             aspect={aspect}
             sceneIdx={slideIdx}
+            captionColor={resolvedCaptionColor}
+            // Passed through unconditionally: SceneCaptionCanvas gates on
+            // sceneIdx === 0 internally, so the logo shows only on the
+            // first still (slideIdx 0), not on every slideshow slide.
+            logoDataUrl={resolvedLogoDataUrl}
           />
         ) : (
           <div className="vm-vp-empty" role="status">

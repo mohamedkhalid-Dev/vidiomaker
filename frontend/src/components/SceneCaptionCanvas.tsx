@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  BRANDING_CHANGED_EVENT,
+  DEFAULT_CAPTION_COLOR,
+  loadBrandingSettings,
+} from "../lib/branding";
 import {
   cleanCaptionText,
   drawCaptionLines,
+  drawLogoTopRight,
   placedCaptionGeometry,
   wrapCaptionLines,
 } from "../lib/render";
@@ -46,6 +52,18 @@ export interface SceneCaptionCanvasProps {
   onNarrationChange?: (next: string) => void;
   /** Show the textarea even when onNarrationChange is omitted. Default false. */
   editable?: boolean;
+  /**
+   * Caption fill color. Explicit value wins; `undefined` falls back to the
+   * stored branding settings (Settings page), re-evaluated on
+   * BRANDING_CHANGED_EVENT so changes reflect instantly without remount.
+   */
+  captionColor?: string;
+  /**
+   * Logo data URL drawn top-right on scene 0 only. Explicit string wins;
+   * `null` explicitly means "no logo" (never falls back); `undefined`
+   * falls back to the stored branding settings.
+   */
+  logoDataUrl?: string | null;
 }
 
 const FULL_W_VERTICAL = 1080;
@@ -123,10 +141,76 @@ export default function SceneCaptionCanvas({
   sceneIdx = 0,
   onNarrationChange,
   editable = false,
+  captionColor,
+  logoDataUrl,
 }: SceneCaptionCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canEdit = typeof onNarrationChange === "function" || editable;
   const text = narration ?? "";
+
+  // Branding defaults (caption color + first-scene logo) from Settings.
+  // Loaded on mount and refreshed on BRANDING_CHANGED_EVENT so changing
+  // color/logo in Settings repaints live, without a remount. An explicit
+  // prop always wins over the stored value; for the logo, explicit `null`
+  // means "no logo" and must NOT fall back (only `undefined` falls back).
+  const [storedBranding, setStoredBranding] = useState<{
+    captionColor: string;
+    logoDataUrl: string | null;
+  }>(() => {
+    try {
+      return loadBrandingSettings();
+    } catch {
+      return { captionColor: DEFAULT_CAPTION_COLOR, logoDataUrl: null };
+    }
+  });
+
+  useEffect(() => {
+    const refresh = (): void => {
+      try {
+        setStoredBranding(loadBrandingSettings());
+      } catch {
+        // Keep last-known/default branding; preview must never break.
+      }
+    };
+    refresh();
+    window.addEventListener(BRANDING_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(BRANDING_CHANGED_EVENT, refresh);
+  }, []);
+
+  const resolvedCaptionColor =
+    captionColor !== undefined ? captionColor : storedBranding.captionColor;
+  const resolvedLogoDataUrl =
+    logoDataUrl !== undefined ? logoDataUrl : storedBranding.logoDataUrl;
+
+  // Logo image (scene 0 only). data: URL — plain `new Image()`, no CORS
+  // dance. Load failure leaves logoImage null and paint() draws without a
+  // logo; a successful load sets state, which repaints via the paint
+  // effect below. `cancelled` prevents setState after unmount/deps change.
+  const [logoImage, setLogoImage] = useState<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (
+      sceneIdx !== 0 ||
+      typeof resolvedLogoDataUrl !== "string" ||
+      resolvedLogoDataUrl.length === 0
+    ) {
+      setLogoImage((prev) => (prev === null ? prev : null));
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (!cancelled) setLogoImage(img);
+    };
+    img.onerror = () => {
+      if (!cancelled) setLogoImage(null);
+    };
+    img.src = resolvedLogoDataUrl;
+    return () => {
+      cancelled = true;
+      img.onload = null;
+      img.onerror = null;
+    };
+  }, [sceneIdx, resolvedLogoDataUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,6 +236,13 @@ export default function SceneCaptionCanvas({
         const dh = img.naturalHeight * base;
         ctx.drawImage(img, (fullW - dw) / 2, (fullH - dh) / 2, dw, dh);
       }
+      // Logo top-right on the FIRST scene only, after the cover-fit image
+      // and before the caption — same order/geometry as the final MP4
+      // (drawLogoTopRight in lib/render, drawn on this same scaled
+      // full-res transform).
+      if (sceneIdx === 0 && logoImage) {
+        drawLogoTopRight(ctx, logoImage, fullW, fullH);
+      }
       // Same wrap + draw path as the MP4 recorder (pre-wrap here is fine
       // for a single static frame; the recorder pre-wraps once per scene).
       const clean = cleanCaptionText(text);
@@ -162,7 +253,7 @@ export default function SceneCaptionCanvas({
         ctx.textAlign = "center";
         ctx.textBaseline = "bottom";
         const lines = wrapCaptionLines(ctx, clean, geo.maxWidth, layout.maxLines);
-        drawCaptionLines(ctx, lines, fullW, fullH, layout);
+        drawCaptionLines(ctx, lines, fullW, fullH, layout, resolvedCaptionColor);
       }
       // Reset so future reads are in device pixels.
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -199,7 +290,16 @@ export default function SceneCaptionCanvas({
     return () => {
       cancelled = true;
     };
-  }, [imageUrl, text, aspect, textLayout]);
+  }, [
+    imageUrl,
+    text,
+    aspect,
+    textLayout,
+    resolvedCaptionColor,
+    resolvedLogoDataUrl,
+    sceneIdx,
+    logoImage,
+  ]);
 
   const { w, h } = previewSize(aspect);
 
