@@ -79,41 +79,41 @@ function statusLabel(status: string): string {
  * images (scenes.length !== stills.length). Falls back to index alignment
  * for legacy callers that pass parallel arrays.
  */
+function sceneForStill(
+  scenes: RenderSceneInput[] | null | undefined,
+  stillUrl: string,
+  fallbackIdx: number,
+): RenderSceneInput | undefined {
+  if (!Array.isArray(scenes)) return undefined;
+  const cleanStill = stillUrl.trim();
+  const direct = scenes.find(
+    (s) =>
+      s &&
+      typeof s.imageUrl === "string" &&
+      s.imageUrl.trim().length > 0 &&
+      s.imageUrl.trim() === cleanStill,
+  );
+  if (direct) return direct;
+  // Fallback: map the still index to the Nth scene WITH an image (not raw
+  // scenes[fallbackIdx] — scenes includes imageless entries while stills
+  // does not, so raw indexing returns the wrong scene's text). This keeps
+  // Layer 2 (text + placement) aligned to Layer 1 (image) on the same canvas.
+  const withImages = scenes.filter(
+    (s) =>
+      s &&
+      typeof s.imageUrl === "string" &&
+      s.imageUrl.trim().length > 0,
+  );
+  return withImages[fallbackIdx] ?? scenes[fallbackIdx];
+}
+
 function narrationForStill(
   scenes: RenderSceneInput[] | null | undefined,
   stillUrl: string,
   fallbackIdx: number,
 ): string {
-  if (Array.isArray(scenes)) {
-    const cleanStill = stillUrl.trim();
-    const direct = scenes.find(
-      (s) =>
-        s &&
-        typeof s.imageUrl === "string" &&
-        s.imageUrl.trim().length > 0 &&
-        s.imageUrl.trim() === cleanStill &&
-        typeof s.narration === "string",
-    );
-    if (direct && (direct.narration as string).trim().length > 0) {
-      return direct.narration as string;
-    }
-    // Fallback: map the still index to the Nth scene WITH an image (not raw
-    // scenes[fallbackIdx] — scenes includes imageless entries while stills
-    // does not, so raw indexing returns the wrong scene's text). This keeps
-    // Layer 2 (text) aligned to Layer 1 (image) on the same canvas.
-    const withImages = scenes.filter(
-      (s) =>
-        s &&
-        typeof s.imageUrl === "string" &&
-        s.imageUrl.trim().length > 0,
-    );
-    const aligned =
-      withImages[fallbackIdx] ?? scenes[fallbackIdx];
-    if (aligned && typeof aligned.narration === "string") {
-      return aligned.narration;
-    }
-  }
-  return "";
+  const scene = sceneForStill(scenes, stillUrl, fallbackIdx);
+  return scene && typeof scene.narration === "string" ? scene.narration : "";
 }
 
 export default function VideoPreview({
@@ -270,11 +270,14 @@ export default function VideoPreview({
                 typeof s.narration === "string" ? s.narration : "",
               duration:
                 typeof s.duration === "number" ? s.duration : 5,
+              textLayout: s.textLayout ?? null,
             }))
           : stills.map((imageUrl, idx) => ({
               imageUrl,
               narration: narrationForStill(scenes, imageUrl, idx),
               duration: 5,
+              textLayout:
+                sceneForStill(scenes, imageUrl, idx)?.textLayout ?? null,
             }));
       const snapshot = await startRender(videoId, {
         aspect,
@@ -365,6 +368,9 @@ export default function VideoPreview({
             key={`${slideIdx}-${stills[slideIdx]}`}
             imageUrl={stills[slideIdx]}
             narration={narrationForStill(scenes, stills[slideIdx], slideIdx)}
+            textLayout={
+              sceneForStill(scenes, stills[slideIdx], slideIdx)?.textLayout ?? null
+            }
             aspect={aspect}
             sceneIdx={slideIdx}
           />

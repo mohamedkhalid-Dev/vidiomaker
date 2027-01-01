@@ -27,6 +27,10 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "../../../lib/types";
+import {
+  normalizeTextLayout,
+  TEXT_LAYOUT_PROMPT_SPEC,
+} from "../../../lib/textLayout";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic"; // per-request Authorization header
@@ -95,8 +99,10 @@ function buildSystemPrompt(opts: {
   let prompt =
     "You generate short video scripts. " +
     'Return JSON only: { "title": "...", "scenes": [' +
-    '{ "narration": "...", "imagePrompt": "detailed visual prompt, vertical cinematic...", "duration": 5 }' +
+    '{ "narration": "...", "imagePrompt": "detailed visual prompt, vertical cinematic...", "duration": 5, "textLayout": { "x": 0.5, "y": 0.85, "align": "center", "verticalAlign": "bottom", "maxWidthRatio": 0.88, "fontScale": 1.0, "maxLines": 5, "backdrop": true } }' +
     "] }. No markdown, no code fences, no commentary. " +
+    TEXT_LAYOUT_PROMPT_SPEC +
+    " " +
     `Generate exactly ${opts.sceneCount} scenes. ` +
     `Each scene duration must be ${opts.duration} seconds (set "duration": ${opts.duration} on every scene). ` +
     `Aspect ${opts.aspect} (${orientation}). ` +
@@ -279,11 +285,18 @@ export async function POST(req: Request): Promise<NextResponse> {
       const imagePrompt = stripHtml(row.imagePrompt ?? row.image_prompt);
       const durationRaw = typeof row.duration === "number" && Number.isFinite(row.duration) ? row.duration : durationDefault;
       const duration = Math.min(30, Math.max(1, Math.round(durationRaw)));
+      // AI-decided placement — clamped here (trust boundary); a model that
+      // omits/invalidates it gets the legacy bottom-center default.
+      const textLayout = normalizeTextLayout(
+        row.textLayout ?? row.text_layout ?? row.layout ?? row.textPlacement,
+      );
       return {
         narration,
         imagePrompt,
         image_prompt: imagePrompt,
         duration,
+        textLayout,
+        text_layout: textLayout,
         seed: Math.floor(1 + Math.random() * 999999999),
       };
     })
@@ -311,17 +324,33 @@ export async function POST(req: Request): Promise<NextResponse> {
         status: "draft",
       });
       if (videoError) throw new Error(videoError.message);
-      const { error: scenesError } = await admin.from("scenes").insert(
-        scenes.map((scene) => ({
-          video_id: videoId,
-          idx: scene.idx,
-          narration: scene.narration,
-          image_prompt: scene.image_prompt,
-          seed: scene.seed,
-          image_url: null,
-          duration: scene.duration,
-        })),
-      );
+      const sceneRows = scenes.map((scene) => ({
+        video_id: videoId,
+        idx: scene.idx,
+        narration: scene.narration,
+        image_prompt: scene.image_prompt,
+        seed: scene.seed,
+        image_url: null,
+        duration: scene.duration,
+        text_layout: scene.textLayout,
+      }));
+      let { error: scenesError } = await admin.from("scenes").insert(sceneRows);
+      if (scenesError && /text_layout|column/i.test(scenesError.message)) {
+        // DB not migrated yet (migration_003) — placement still returns to
+        // the client in-memory; never let a missing column lose the script.
+        const retry = await admin.from("scenes").insert(
+          scenes.map((scene) => ({
+            video_id: videoId,
+            idx: scene.idx,
+            narration: scene.narration,
+            image_prompt: scene.image_prompt,
+            seed: scene.seed,
+            image_url: null,
+            duration: scene.duration,
+          })),
+        );
+        scenesError = retry.error;
+      }
       if (scenesError) throw new Error(scenesError.message);
       return NextResponse.json(
         { video_id: videoId, videoId, title, scenes, persisted: true },

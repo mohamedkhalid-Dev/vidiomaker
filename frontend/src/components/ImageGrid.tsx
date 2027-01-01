@@ -29,6 +29,7 @@
 
 import SceneCaptionCanvas from "./SceneCaptionCanvas";
 import type { LibraryImageSelection } from "../lib/libraryImages";
+import type { SceneTextLayout } from "../lib/textLayout";
 
 export type SceneStatus = "pending" | "loading" | "ready" | "failed";
 
@@ -41,6 +42,8 @@ export interface ImageGridScene {
   status?: SceneStatus;
   /** Editable caption burned onto the canvas + final MP4. */
   narration?: string;
+  /** AI-decided placement of the caption on this still. */
+  textLayout?: SceneTextLayout;
 }
 
 export type ImageAspect = "1080x1920" | "1920x1080";
@@ -177,6 +180,7 @@ export default function ImageGrid({
                 <SceneCaptionCanvas
                   imageUrl={scene.imageUrl}
                   narration={scene.narration ?? ""}
+                  textLayout={scene.textLayout ?? null}
                   aspect={aspect}
                   sceneIdx={scene.idx}
                   onNarrationChange={

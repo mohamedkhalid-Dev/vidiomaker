@@ -105,6 +105,13 @@ alter table public.scenes
 alter table public.scenes
   add column if not exists updated_at timestamptz not null default now();
 
+-- AI-decided caption placement per scene (frontend/src/lib/textLayout.ts):
+-- { x, y (frame fractions), align, verticalAlign, maxWidthRatio,
+--   fontScale, maxLines, backdrop }. NULL = legacy bottom-center default.
+-- Mirrored by supabase/migration_003_text_layout.sql.
+alter table public.scenes
+  add column if not exists text_layout jsonb;
+
 -- Queue view for the daily batch (06:00) + ops dashboards:
 -- oldest queued/rendering videos first. polled by videos:render-queue.
 -- with (security_invoker=true): respects querying user's RLS (fixes

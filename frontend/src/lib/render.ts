@@ -46,12 +46,23 @@
  *     strokeText driven by rAF timestamps, with no DOM reads per frame.
  */
 
+import {
+  normalizeTextLayout,
+  type SceneTextLayout,
+} from "./textLayout";
+
 export type RenderAspect = "1080x1920" | "1920x1080";
 
 export interface RenderSceneInput {
   imageUrl: string;
   narration?: string | null;
   duration?: number | null;
+  /**
+   * AI-decided placement for this scene's narration (lib/textLayout.ts).
+   * Typed loosely on purpose: DB JSON / older payloads may be partial —
+   * normalizeTextLayout clamps everything, missing = bottom-center default.
+   */
+  textLayout?: SceneTextLayout | Record<string, unknown> | null;
 }
 
 export interface RenderVideoClientOptions {
@@ -408,11 +419,99 @@ function paintBackdrop(
   ctx.fill();
 }
 
+export interface PlacedCaptionGeometry {
+  layout: SceneTextLayout;
+  fontSize: number;
+  lineHeight: number;
+  font: string;
+  /** Width lines must wrap to (px) — callers measure/wrap against this. */
+  maxWidth: number;
+  padY: number;
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  textX: number;
+  textAlign: "left" | "center" | "right";
+}
+
 /**
- * Draw pre-wrapped caption lines bottom-center with a translucent backdrop,
+ * Resolve an AI textLayout into exact pixel geometry for a WxH frame.
+ * Pure (given the widest wrapped line + line count) — unit-testable.
+ *
+ * The anchor (x·W, y·H) pins the block edge named by align/verticalAlign;
+ * the backdrop box is then shifted just enough to stay inside a small
+ * safety margin, so an edge-hugging AI placement can never bleed off-frame.
+ * With no layout this reproduces the legacy bottom-center caption.
+ */
+export function placedCaptionGeometry(
+  layoutInput: unknown,
+  width: number,
+  height: number,
+  widestLineWidth: number,
+  lineCount: number,
+): PlacedCaptionGeometry {
+  const layout = normalizeTextLayout(layoutInput);
+  const base = captionLayout(width, height);
+  const fontSize = Math.max(10, base.fontSize * layout.fontScale);
+  const lineHeight = fontSize * 1.25;
+  const padY = CAPTION_PAD_Y;
+  const margin = Math.max(8, Math.min(48, width * 0.04));
+  const maxWidth = Math.max(
+    40,
+    Math.min(layout.maxWidthRatio * width, width - margin * 2),
+  );
+  const blockH = Math.max(1, lineCount) * lineHeight;
+  const innerPadX = Math.min(CAPTION_PAD_X / 2, width * 0.04);
+  const boxW = Math.min(
+    Math.max(0, widestLineWidth) + innerPadX * 2,
+    width - margin * 2,
+  );
+  const boxH = blockH + padY * 2;
+  const anchorX = layout.x * width;
+  const anchorY = layout.y * height;
+  let boxX =
+    layout.align === "left"
+      ? anchorX
+      : layout.align === "right"
+        ? anchorX - boxW
+        : anchorX - boxW / 2;
+  let boxY =
+    layout.verticalAlign === "top"
+      ? anchorY
+      : layout.verticalAlign === "middle"
+        ? anchorY - boxH / 2
+        : anchorY - boxH;
+  boxX = Math.min(Math.max(boxX, margin), Math.max(margin, width - margin - boxW));
+  boxY = Math.min(Math.max(boxY, margin), Math.max(margin, height - margin - boxH));
+  const textX =
+    layout.align === "left"
+      ? boxX + innerPadX
+      : layout.align === "right"
+        ? boxX + boxW - innerPadX
+        : boxX + boxW / 2;
+  return {
+    layout,
+    fontSize,
+    lineHeight,
+    font: `bold ${fontSize}px system-ui, -apple-system, "Segoe UI", Arial, sans-serif`,
+    maxWidth,
+    padY,
+    boxX,
+    boxY,
+    boxW,
+    boxH,
+    textX,
+    textAlign: layout.align,
+  };
+}
+
+/**
+ * Draw pre-wrapped caption lines at the AI-decided placement
+ * (layoutInput omitted = legacy bottom-center) with a translucent backdrop,
  * black stroke + white fill per line. The caller MUST invoke this AFTER the
- * Ken Burns image draw on an identity transform so text stays locked
- * bottom-center (never zooming/panning with the image). Contrast on bright
+ * Ken Burns image draw on an identity transform so text stays locked at its
+ * placement (never zooming/panning with the image). Contrast on bright
  * images comes from the rgba(0,0,0,0.55) backdrop + stroke. No-op for [].
  */
 export function drawCaptionLines(
@@ -420,52 +519,64 @@ export function drawCaptionLines(
   lines: string[],
   width: number,
   height: number,
+  layoutInput?: unknown,
 ): void {
   if (lines.length === 0) return;
-  const { fontSize, lineHeight, pad, padY, bottomMargin, font } =
-    captionLayout(width, height);
   ctx.save();
-  ctx.font = font;
+  // Measure at the placed font size (fontScale matters), then resolve the box.
+  const probe = placedCaptionGeometry(layoutInput, width, height, 0, lines.length);
+  ctx.font = probe.font;
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
+  let widest = 0;
+  for (const line of lines) {
+    widest = Math.max(widest, ctx.measureText(line).width);
+  }
+  const geo = placedCaptionGeometry(layoutInput, width, height, widest, lines.length);
+  ctx.font = geo.font;
+  ctx.textAlign = geo.textAlign;
+  ctx.textBaseline = "bottom";
   ctx.lineJoin = "round";
-  const blockH = lines.length * lineHeight;
-  const baselineY = height - bottomMargin;
-  paintBackdrop(ctx, pad / 2, baselineY - blockH - padY, width - pad, blockH + padY * 2);
-  ctx.lineWidth = Math.max(4, fontSize / 10);
+  if (geo.layout.backdrop) {
+    paintBackdrop(ctx, geo.boxX, geo.boxY, geo.boxW, geo.boxH);
+  }
+  ctx.lineWidth = Math.max(4, geo.fontSize / 10);
   ctx.strokeStyle = "black";
   ctx.fillStyle = "white";
   lines.forEach((line, i) => {
-    const y = baselineY - (lines.length - 1 - i) * lineHeight;
-    ctx.strokeText(line, width / 2, y);
-    ctx.fillText(line, width / 2, y);
+    const y = geo.boxY + geo.padY + (i + 1) * geo.lineHeight;
+    ctx.strokeText(line, geo.textX, y);
+    ctx.fillText(line, geo.textX, y);
   });
   ctx.restore();
 }
 
 /**
- * Clean → wrap → draw a narration caption in one call. Returns the drawn
- * lines ([] when narration is empty/whitespace — nothing is painted).
- * Per-frame hot path wraps every call; prefer pre-wrapping with
- * wrapCaptionLines() once per scene + drawCaptionLines() per frame.
+ * Clean → wrap → draw a narration caption in one call, at the AI-decided
+ * placement when layoutInput is given. Returns the drawn lines ([] when
+ * narration is empty/whitespace — nothing is painted). Per-frame hot path
+ * wraps every call; prefer pre-wrapping with wrapCaptionLines() once per
+ * scene + drawCaptionLines() per frame.
  */
 export function drawCaption(
   ctx: CanvasRenderingContext2D,
   narration: string | null | undefined,
   width: number,
   height: number,
+  layoutInput?: unknown,
 ): string[] {
   const clean = cleanCaptionText(narration ?? "");
   if (clean.length === 0) return [];
-  const { maxWidth, font } = captionLayout(width, height);
+  const layout = normalizeTextLayout(layoutInput);
+  const geo = placedCaptionGeometry(layout, width, height, 0, 1);
   ctx.save();
-  ctx.font = font;
+  ctx.font = geo.font;
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
   ctx.lineJoin = "round";
-  const lines = wrapCaptionLines(ctx, clean, maxWidth, MAX_CAPTION_LINES);
+  const lines = wrapCaptionLines(ctx, clean, geo.maxWidth, layout.maxLines);
   ctx.restore();
-  drawCaptionLines(ctx, lines, width, height);
+  drawCaptionLines(ctx, lines, width, height, layout);
   return lines;
 }
 
@@ -543,7 +654,7 @@ function drawKenBurnsFrame(
   ctx.drawImage(bitmap, r.dx, r.dy, r.dw, r.dh);
   ctx.restore();
   // NOTE: transform is restored to identity here — drawCaptionLines() after
-  // this call renders in screen space, locked bottom-center. Never draw text
+  // this call renders in screen space, locked at the AI placement. Never draw text
   // inside the image transform above (it would zoom/pan with the photo).
 }
 
@@ -738,14 +849,18 @@ export async function renderVideoClient(
       throw new Error(
         "Canvas 2D is unavailable in this browser. Try Chrome, Edge, or Safari.",
       );
-    const { font, maxWidth } = captionLayout(width, height);
-    ctx.font = font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    const sceneLines: string[][] = scenes.map((s) => {
+    // AI placement per scene: font size + wrap width come from that scene's
+    // textLayout (field-by-field clamped; absent = legacy bottom-center).
+    const sceneLayouts = scenes.map((s) => normalizeTextLayout(s?.textLayout));
+    const sceneLines: string[][] = scenes.map((s, i) => {
       const clean = cleanCaptionText(s?.narration ?? "");
       if (clean.length === 0) return [];
-      const wrapped = wrapCaptionLines(ctx, clean, maxWidth, MAX_CAPTION_LINES);
+      const geo = placedCaptionGeometry(sceneLayouts[i], width, height, 0, 1);
+      ctx.font = geo.font;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      const maxLines = sceneLayouts[i].maxLines;
+      const wrapped = wrapCaptionLines(ctx, clean, geo.maxWidth, maxLines);
       if (wrapped.length > 0) return wrapped;
       // Measure-anomaly fallback (e.g. font not ready at wrap time): hard
       // split so a non-empty narration can NEVER silently vanish. The
@@ -758,7 +873,7 @@ export async function renderVideoClient(
         while (cur.length > 42) {
           hard.push(cur.slice(0, 42));
           cur = cur.slice(42);
-          if (hard.length >= MAX_CAPTION_LINES) {
+          if (hard.length >= maxLines) {
             cur = "";
             return;
           }
@@ -772,11 +887,11 @@ export async function renderVideoClient(
         else {
           if (cur) pushCur();
           cur = word;
-          if (hard.length >= MAX_CAPTION_LINES) break;
+          if (hard.length >= maxLines) break;
         }
       }
-      if (cur && hard.length < MAX_CAPTION_LINES) pushCur();
-      return hard.slice(0, MAX_CAPTION_LINES);
+      if (cur && hard.length < maxLines) pushCur();
+      return hard.slice(0, maxLines);
     });
     if (sceneLines.every((lines) => lines.length === 0)) {
       // eslint-disable-next-line no-console
@@ -880,9 +995,9 @@ export async function renderVideoClient(
       drawKenBurnsFrame(ctx, bitmaps[0], 0, 0, width, height);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (sceneLines[0].length > 0) {
-        drawCaptionLines(ctx, sceneLines[0], width, height);
+        drawCaptionLines(ctx, sceneLines[0], width, height, sceneLayouts[0]);
       } else {
-        drawCaption(ctx, scenes[0]?.narration ?? "", width, height);
+        drawCaption(ctx, scenes[0]?.narration ?? "", width, height, sceneLayouts[0]);
       }
       recorder.start(250);
       report(10);
@@ -911,14 +1026,14 @@ export async function renderVideoClient(
           const p = Math.min(1, elapsed / duration);
           // KEY ORDER on the SAME canvas: image (Ken Burns transform) FIRST,
           // then reset to identity and burn the caption AFTER — text stays
-          // locked bottom-center on the AI-designated page, never zooming.
+          // locked at the AI-designated placement, never zooming.
           drawKenBurnsFrame(ctx, bitmaps[i], i, p, width, height);
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           if (sceneLines[i].length > 0) {
-            drawCaptionLines(ctx, sceneLines[i], width, height);
+            drawCaptionLines(ctx, sceneLines[i], width, height, sceneLayouts[i]);
           } else {
             // Live re-wrap fallback (covers fonts loading after pre-wrap).
-            drawCaption(ctx, scenes[i]?.narration ?? "", width, height);
+            drawCaption(ctx, scenes[i]?.narration ?? "", width, height, sceneLayouts[i]);
           }
           const overall =
             (performance.now() - renderStart) / 1000 / totalDuration;

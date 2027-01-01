@@ -22,6 +22,10 @@ import {
 } from "./images";
 import { CLOUDFLARE_DEFAULT_MODEL, CLOUDFLARE_DEFAULT_STEPS, normalizeImageSteps } from "./cloudflare";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "./types";
+import {
+  normalizeTextLayout,
+  type SceneTextLayout,
+} from "./textLayout";
 
 // Deploy (frontend-only, Vercel): same-origin Next.js Route Handlers.
 // This constant stays "" so buildUrl() yields relative /api/* paths.
@@ -339,6 +343,8 @@ export interface EditorSceneDraft {
   imagePrompt: string;
   seed: number;
   duration: number;
+  /** AI-decided placement for this scene's narration on its image. */
+  textLayout: SceneTextLayout;
 }
 
 export interface GenerateScriptFullOptions {
@@ -438,7 +444,8 @@ function normalizeScenes(
       typeof row.idx === "number" && Number.isFinite(row.idx)
         ? row.idx
         : index;
-    return { idx, narration, imagePrompt, seed, duration };
+    const textLayout = normalizeTextLayout(row.textLayout ?? row.text_layout);
+    return { idx, narration, imagePrompt, seed, duration, textLayout };
   });
 }
 
@@ -595,17 +602,28 @@ export async function persistVideoClientSide(
   });
   if (videoError) throw new Error(`Could not auto-save this video (${videoError.message}). Please retry.`);
   if (scenes.length > 0) {
-    const { error: scenesError } = await supabase.from("scenes").insert(
-      scenes.map((scene) => ({
-        video_id: cleanId,
-        idx: scene.idx,
-        narration: scene.narration,
-        image_prompt: scene.imagePrompt,
-        seed: scene.seed,
-        image_url: null,
-        duration: scene.duration,
-      })),
-    );
+    const withLayout = scenes.map((scene) => ({
+      video_id: cleanId,
+      idx: scene.idx,
+      narration: scene.narration,
+      image_prompt: scene.imagePrompt,
+      seed: scene.seed,
+      image_url: null,
+      duration: scene.duration,
+      text_layout: normalizeTextLayout(scene.textLayout),
+    }));
+    let { error: scenesError } = await supabase.from("scenes").insert(withLayout);
+    if (scenesError && /text_layout|column/i.test(scenesError.message)) {
+      // Un-migrated DB (migration_003 pending): save scenes without the
+      // column; placement still lives in memory for this session's render.
+      const retry = await supabase.from("scenes").insert(
+        withLayout.map(({ text_layout: _dropped, ...row }) => {
+          void _dropped;
+          return row;
+        }),
+      );
+      scenesError = retry.error;
+    }
     if (scenesError) throw new Error(`Video saved but scenes were not (${scenesError.message}). Please retry.`);
   }
 }
@@ -710,6 +728,9 @@ export async function regenerateScriptScene(
   }
   if (typeof row.seed === "number" && Number.isFinite(row.seed)) {
     patch.seed = row.seed;
+  }
+  if ("textLayout" in row || "text_layout" in row) {
+    patch.textLayout = normalizeTextLayout(row.textLayout ?? row.text_layout);
   }
 
   if (
@@ -820,20 +841,37 @@ async function tryMarkVideoRow(
 async function loadSupabaseRenderScenes(
   videoId: string,
 ): Promise<RenderSceneInput[]> {
-  const { data, error } = await supabase
-    .from("scenes")
-    .select("image_url, narration, duration")
-    .eq("video_id", videoId)
-    .order("idx", { ascending: true });
+  let data: unknown[] = [];
+  let error: { message: string } | null = null;
+  {
+    const res = await supabase
+      .from("scenes")
+      .select("image_url, narration, duration, text_layout")
+      .eq("video_id", videoId)
+      .order("idx", { ascending: true });
+    data = (res.data ?? []) as unknown[];
+    error = res.error;
+    if (error && /text_layout|column/i.test(error.message)) {
+      // Un-migrated DB: fall back to placement-less rows (bottom-center).
+      const retry = await supabase
+        .from("scenes")
+        .select("image_url, narration, duration")
+        .eq("video_id", videoId)
+        .order("idx", { ascending: true });
+      data = (retry.data ?? []) as unknown[];
+      error = retry.error;
+    }
+  }
   if (error) {
     throw new Error(
       `Could not load scenes (${error.message}). Check your connection and retry.`,
     );
   }
-  const rows = (data ?? []) as Array<{
+  const rows = data as Array<{
     image_url?: unknown;
     narration?: unknown;
     duration?: unknown;
+    text_layout?: unknown;
   }>;
   return rows
     .filter(
@@ -850,6 +888,7 @@ async function loadSupabaseRenderScenes(
         typeof row.duration === "number" && Number.isFinite(row.duration)
           ? row.duration
           : 5,
+      textLayout: normalizeTextLayout(row.text_layout),
     }));
 }
 

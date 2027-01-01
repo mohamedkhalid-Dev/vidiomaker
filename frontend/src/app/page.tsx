@@ -564,6 +564,8 @@ export default function CreatePage() {
     status: imageStatuses[scene.idx] ?? (imageUrls[scene.idx] ? "ready" : "pending"),
     // Editable caption: same text burned onto the canvas + final MP4.
     narration: scene.narration,
+    // AI-decided placement (same object ScriptEditor preview + render use).
+    textLayout: scene.textLayout,
   }));
 
   const handleCaptionChange = useCallback((idx: number, narration: string) => {
@@ -1443,6 +1445,7 @@ export default function CreatePage() {
                 imageUrl: imageUrls[scene.idx] ?? "",
                 narration: scene.narration,
                 duration: scene.duration,
+                textLayout: scene.textLayout ?? null,
               }))}
               aspect={aspect === "1920x1080" ? "1920x1080" : "1080x1920"}
             />

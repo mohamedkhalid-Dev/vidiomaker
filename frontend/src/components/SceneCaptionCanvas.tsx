@@ -2,11 +2,15 @@
 
 import { useEffect, useRef } from "react";
 import {
-  captionLayout,
   cleanCaptionText,
   drawCaptionLines,
+  placedCaptionGeometry,
   wrapCaptionLines,
 } from "../lib/render";
+import {
+  normalizeTextLayout,
+  type SceneTextLayout,
+} from "../lib/textLayout";
 
 /**
  * Live WYSIWYG caption preview — the SAME Canvas 2D text path the final
@@ -29,6 +33,12 @@ export type CaptionAspect = "1080x1920" | "1920x1080";
 export interface SceneCaptionCanvasProps {
   imageUrl?: string | null;
   narration?: string | null;
+  /**
+   * AI-decided placement for this scene (lib/textLayout.ts). Same object the
+   * MP4 renderer consumes — preview placement == final placement.
+   * Omitted/invalid = legacy bottom-center default.
+   */
+  textLayout?: SceneTextLayout | Record<string, unknown> | null;
   aspect?: CaptionAspect;
   /** Scene index for accessible labels (0-based). */
   sceneIdx?: number;
@@ -108,6 +118,7 @@ function previewSize(aspect: CaptionAspect): { w: number; h: number } {
 export default function SceneCaptionCanvas({
   imageUrl = null,
   narration = "",
+  textLayout = null,
   aspect = "1080x1920",
   sceneIdx = 0,
   onNarrationChange,
@@ -145,12 +156,13 @@ export default function SceneCaptionCanvas({
       // for a single static frame; the recorder pre-wraps once per scene).
       const clean = cleanCaptionText(text);
       if (clean.length > 0) {
-        const { maxWidth, font } = captionLayout(fullW, fullH);
-        ctx.font = font;
+        const layout = normalizeTextLayout(textLayout);
+        const geo = placedCaptionGeometry(layout, fullW, fullH, 0, 1);
+        ctx.font = geo.font;
         ctx.textAlign = "center";
         ctx.textBaseline = "bottom";
-        const lines = wrapCaptionLines(ctx, clean, maxWidth, 5);
-        drawCaptionLines(ctx, lines, fullW, fullH);
+        const lines = wrapCaptionLines(ctx, clean, geo.maxWidth, layout.maxLines);
+        drawCaptionLines(ctx, lines, fullW, fullH, layout);
       }
       // Reset so future reads are in device pixels.
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -187,7 +199,7 @@ export default function SceneCaptionCanvas({
     return () => {
       cancelled = true;
     };
-  }, [imageUrl, text, aspect]);
+  }, [imageUrl, text, aspect, textLayout]);
 
   const { w, h } = previewSize(aspect);
 

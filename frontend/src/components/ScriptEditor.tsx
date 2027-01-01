@@ -2,6 +2,14 @@
 
 import { useState } from "react";
 import SceneCaptionCanvas, { type CaptionAspect } from "./SceneCaptionCanvas";
+import {
+  describeTextLayout,
+  layoutForZone,
+  normalizeTextLayout,
+  TEXT_LAYOUT_ZONE_NAMES,
+  zoneForLayout,
+  type SceneTextLayout,
+} from "../lib/textLayout";
 
 /**
  * Stage 3.4 — Editable script scenes + per-scene regenerate + debug log.
@@ -19,6 +27,8 @@ export interface ScriptScene {
   /** NULL = library-sourced still (no diffusion seed, logged seed=NULL). */
   seed: number | string | null;
   duration: number;
+  /** AI-decided placement of narration on the image (lib/textLayout.ts). */
+  textLayout?: SceneTextLayout;
 }
 
 export interface ScriptEditorProps {
@@ -242,6 +252,12 @@ export default function ScriptEditor({
                 <span style={badgeStyle()}>
                   Duration: {String(scene.duration)}s
                 </span>
+                <span
+                  style={badgeStyle()}
+                  title="Where the AI placed this scene's text on the picture (x/y are fractions of the frame)"
+                >
+                  Text: {describeTextLayout(normalizeTextLayout(scene.textLayout))}
+                </span>
               </div>
 
               <div>
@@ -269,11 +285,53 @@ export default function ScriptEditor({
                     <SceneCaptionCanvas
                       imageUrl={imageUrls[scene.idx]}
                       narration={scene.narration}
+                      textLayout={scene.textLayout ?? null}
                       aspect={aspect}
                       sceneIdx={scene.idx}
                     />
                   </div>
                 ) : null}
+              </div>
+
+              <div>
+                <label
+                  htmlFor={`text-zone-${scene.idx}`}
+                  style={{ display: "block", marginBottom: 6, fontSize: 14 }}
+                >
+                  Where the text sits on the picture (AI-chosen — change only if it covers something)
+                </label>
+                <select
+                  id={`text-zone-${scene.idx}`}
+                  value={zoneForLayout(normalizeTextLayout(scene.textLayout))}
+                  onChange={(event) =>
+                    onChange(scene.idx, {
+                      textLayout: layoutForZone(
+                        event.target.value,
+                        normalizeTextLayout(scene.textLayout),
+                      ),
+                    })
+                  }
+                  style={{
+                    width: "100%",
+                    minHeight: 44,
+                    padding: "10px 12px",
+                    borderRadius: 8,
+                    border: `1px solid ${THEME.border}`,
+                    background: "#000",
+                    color: THEME.text,
+                    fontSize: 15,
+                    boxSizing: "border-box",
+                  }}
+                >
+                  {zoneForLayout(normalizeTextLayout(scene.textLayout)) === "" ? (
+                    <option value="">AI-chosen exact spot</option>
+                  ) : null}
+                  {TEXT_LAYOUT_ZONE_NAMES.map((zone) => (
+                    <option key={zone} value={zone}>
+                      {zone.replace(/-/g, " ")}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -408,6 +466,9 @@ export default function ScriptEditor({
                 <br />
                 <span style={{ color: THEME.muted }}>narration: </span>
                 {scene.narration || "(empty)"}
+                <br />
+                <span style={{ color: THEME.muted }}>textLayout: </span>
+                {JSON.stringify(normalizeTextLayout(scene.textLayout))}
               </li>
             ))}
           </ul>

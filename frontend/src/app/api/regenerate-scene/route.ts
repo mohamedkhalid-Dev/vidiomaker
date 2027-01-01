@@ -19,6 +19,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { MAX_CUSTOM_INSTRUCTIONS_LENGTH } from "../../../lib/types";
+import {
+  normalizeTextLayout,
+  TEXT_LAYOUT_PROMPT_SPEC,
+  type SceneTextLayout,
+} from "../../../lib/textLayout";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic"; // per-request Authorization header
@@ -61,7 +66,7 @@ function readBearerKey(req: Request): string | null {
   return null;
 }
 
-function parseSceneJson(content: string, fallbackDuration: number): { narration: string; imagePrompt: string; duration: number } {
+function parseSceneJson(content: string, fallbackDuration: number): { narration: string; imagePrompt: string; duration: number; textLayout: SceneTextLayout } {
   let clean = content.trim();
   if (clean.startsWith("```")) {
     clean = clean.replace(/^```[a-zA-Z]*\s*/, "").replace(/\s*```$/, "");
@@ -92,7 +97,10 @@ function parseSceneJson(content: string, fallbackDuration: number): { narration:
   if (narration === "" && imagePrompt === "") {
     throw new Error("Model returned invalid scene JSON. Please retry.");
   }
-  return { narration, imagePrompt, duration };
+  const textLayout = normalizeTextLayout(
+    row.textLayout ?? row.text_layout ?? row.layout ?? row.textPlacement,
+  );
+  return { narration, imagePrompt, duration, textLayout };
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
@@ -187,8 +195,10 @@ export async function POST(req: Request): Promise<NextResponse> {
       : "vertical 9:16 cinematic framing (1080x1920, Reels/TikTok/Shorts)";
   const systemPrompt =
     "You regenerate ONE video scene. " +
-    'Return JSON only: { "narration": "...", "imagePrompt": "detailed visual prompt, vertical cinematic...", "duration": 5 }. ' +
+    'Return JSON only: { "narration": "...", "imagePrompt": "detailed visual prompt, vertical cinematic...", "duration": 5, "textLayout": { "x": 0.5, "y": 0.85, "align": "center", "verticalAlign": "bottom", "maxWidthRatio": 0.88, "fontScale": 1.0, "maxLines": 5, "backdrop": true } }. ' +
     "No markdown, no code fences, no commentary. " +
+    TEXT_LAYOUT_PROMPT_SPEC +
+    " " +
     `This is scene index ${idx} of ${Math.max(totalScenes, 1)} (0-based) — keep continuity with the same story. ` +
     `Duration must be ${duration} seconds. Aspect ${aspect} (${orientation}). ` +
     "imagePrompt must be detailed with vertical cinematic hints (lighting, lens, mood, composition). " +
@@ -199,7 +209,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     (language ? `Write narration in ${language}. ` : "") +
     (targetAudience ? `Target audience: ${targetAudience}. ` : "");
 
-  let fresh: { narration: string; imagePrompt: string; duration: number };
+  let fresh: { narration: string; imagePrompt: string; duration: number; textLayout: SceneTextLayout };
   try {
     const upstream = await fetch(OPENROUTER_CHAT_URL, {
       method: "POST",
@@ -249,6 +259,7 @@ export async function POST(req: Request): Promise<NextResponse> {
 
   const narration = stripHtml(fresh.narration);
   const imagePrompt = stripHtml(fresh.imagePrompt);
+  const textLayout = fresh.textLayout;
   const sceneDuration = Math.min(30, Math.max(1, fresh.duration));
   const seed = Math.floor(1 + Math.random() * 999999999);
 
@@ -258,7 +269,7 @@ export async function POST(req: Request): Promise<NextResponse> {
   if (videoId && dbConfigured) {
     try {
       const admin = createClient(supabaseUrl, serviceRoleKey);
-      const { error } = await admin
+      let { error } = await admin
         .from("scenes")
         .update({
           narration,
@@ -266,9 +277,26 @@ export async function POST(req: Request): Promise<NextResponse> {
           seed,
           image_url: null,
           duration: sceneDuration,
+          text_layout: textLayout,
         })
         .eq("video_id", videoId)
         .eq("idx", idx);
+      if (error && /text_layout|column/i.test(error.message)) {
+        // Un-migrated DB: keep the placement in the response (client holds
+        // it in memory) instead of losing the whole scene update.
+        const retry = await admin
+          .from("scenes")
+          .update({
+            narration,
+            image_prompt: imagePrompt,
+            seed,
+            image_url: null,
+            duration: sceneDuration,
+          })
+          .eq("video_id", videoId)
+          .eq("idx", idx);
+        error = retry.error;
+      }
       persisted = !error;
     } catch {
       persisted = false;
@@ -283,6 +311,8 @@ export async function POST(req: Request): Promise<NextResponse> {
     image_prompt: imagePrompt,
     seed,
     duration: sceneDuration,
+    textLayout,
+    text_layout: textLayout,
     image_url: null,
     persisted,
   });
