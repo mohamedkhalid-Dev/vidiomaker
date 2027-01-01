@@ -27,6 +27,12 @@ import {
   normalizeTextLayout,
   type SceneTextLayout,
 } from "./textLayout";
+import {
+  cleanNarrationText,
+  readStoredSpeechifyVoice,
+  revokeNarrationAudioUrls,
+  synthesizeSceneNarrations,
+} from "./speechify";
 
 // Deploy (frontend-only, Vercel): same-origin Next.js Route Handlers.
 // This constant stays "" so buildUrl() yields relative /api/* paths.
@@ -922,6 +928,17 @@ export interface StartRenderOptions {
   scenes?: RenderSceneInput[];
   /** Optional TTS MP3 URLs, index-aligned (stub: silent when omitted). */
   audioUrls?: string[];
+  /**
+   * Narration audio via /api/speak (lib/speechify.ts). Default true:
+   * scenes[].narration lines are synthesized per scene and muxed by
+   * render.ts; any failure leaves that scene silent. Set false for the
+   * silent legacy render (no speech requests at all).
+   */
+  narrationAudio?: boolean;
+  /** Speechify voice id for narration synthesis (stored voice by default). */
+  voiceId?: string;
+  /** Optional language hint forwarded to /api/speak for narration. */
+  language?: string;
   signal?: AbortSignal;
   /** 0–100 local encode progress (Supabase progress writes are throttled). */
   onProgress?: (progress: number) => void;
@@ -995,12 +1012,42 @@ export async function startRender(
       ? loadBrandingSettings()
       : null;
 
+  // Narration audio (default on, opt-out via narrationAudio: false):
+  // synthesize scenes[].narration via /api/speak (server holds the key)
+  // and hand index-aligned object URLs to renderVideoClient(). Skipped
+  // entirely when the caller supplied audioUrls, narration is disabled,
+  // or no scene has narration — the render then stays silent exactly as
+  // before. URLs are revoked in the finally below once renderVideoClient
+  // has produced (or failed to produce) the Blob.
+  let narrationAudioUrls: (string | null)[] = [];
+  let effectiveAudioUrls = options.audioUrls;
+  if (
+    effectiveAudioUrls === undefined &&
+    options.narrationAudio !== false &&
+    scenes.some((scene) => cleanNarrationText(scene.narration).length > 0)
+  ) {
+    options.onProgress?.(2);
+    narrationAudioUrls = await synthesizeSceneNarrations(scenes, {
+      voiceId: options.voiceId ?? readStoredSpeechifyVoice(),
+      language: options.language,
+      signal: options.signal,
+    });
+    if (
+      narrationAudioUrls.some(
+        (url) => typeof url === "string" && url.length > 0,
+      )
+    ) {
+      // Index-aligned string[] for render.ts; "" marks a silent scene.
+      effectiveAudioUrls = narrationAudioUrls.map((url) => url ?? "");
+    }
+  }
+
   let blob: Blob;
   try {
     blob = await renderVideoClient({
       scenes,
       aspect: options.aspect ?? "1080x1920",
-      audioUrls: options.audioUrls,
+      audioUrls: effectiveAudioUrls,
       signal: options.signal,
       onProgress: pushProgress,
       captionColor: options.captionColor ?? branding?.captionColor,
@@ -1016,6 +1063,10 @@ export async function startRender(
         : "Render failed. Your images are kept — tap Retry to run it again.";
     await tryMarkVideoRow(videoId, { status: "failed", error_log: message });
     throw err instanceof Error ? err : new Error(message);
+  } finally {
+    if (narrationAudioUrls.length > 0) {
+      revokeNarrationAudioUrls(narrationAudioUrls);
+    }
   }
 
   // Upload to the `renders/` bucket; when Storage rejects the write (e.g.

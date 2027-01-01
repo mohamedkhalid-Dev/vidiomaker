@@ -833,10 +833,16 @@ async function prepareSceneAudio(
     context: null,
     destination: null,
   };
-  const urls = (audioUrls ?? []).filter(
-    (u) => typeof u === "string" && u.trim().length > 0,
-  );
-  if (urls.length === 0 || typeof window === "undefined") return silent;
+  // Keep index alignment with scenes: empty entries become null placeholders
+  // (silent scene), never filtered — filtering would shift later scenes'
+  // audio onto the wrong scene (playback reads buffers[sceneIndex]).
+  const urls = audioUrls ?? [];
+  if (
+    !urls.some((u) => typeof u === "string" && u.trim().length > 0) ||
+    typeof window === "undefined"
+  ) {
+    return silent;
+  }
   try {
     const AC =
       window.AudioContext ??
@@ -850,6 +856,7 @@ async function prepareSceneAudio(
     const destination = context.createMediaStreamDestination();
     const buffers = await Promise.all(
       urls.map(async (url): Promise<AudioBuffer | null> => {
+        if (typeof url !== "string" || url.trim().length === 0) return null;
         try {
           const res = await fetch(url);
           if (!res.ok) return null;

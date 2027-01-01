@@ -3,6 +3,7 @@ import SettingsApiKey, { SettingsPrefs } from "../../components/SettingsApiKey";
 import SettingsCloudflare from "../../components/SettingsCloudflare";
 import SettingsCustomInstructions from "../../components/SettingsCustomInstructions";
 import SettingsBranding from "../../components/SettingsBranding";
+import SettingsSpeechify from "../../components/SettingsSpeechify";
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -27,7 +28,7 @@ export const metadata: Metadata = {
 
 /**
  * /settings — server component (SEO metadata) rendering client islands.
- * Grouped into 4 sections: 1 API Key · 2 Images · 3 Defaults · 4 Branding.
+ * Grouped into 5 sections: 1 API Key · 2 Images · 3 Defaults · 4 Branding · 5 Voice.
  * Black/grey theme, responsive mobile-first (single column, ≥44px targets).
  */
 export default function SettingsPage(): React.ReactElement {
@@ -50,7 +51,7 @@ export default function SettingsPage(): React.ReactElement {
       <div>
         <h1 style={{ color: "#D4D4D4", margin: "0 0 8px", fontSize: 24 }}>Settings</h1>
         <p style={{ color: "#808080", margin: 0, fontSize: 15, lineHeight: 1.6 }}>
-          Four quick sections — key, images, defaults, branding. Everything stays in this
+          Five quick sections — key, images, defaults, branding, voice. Everything stays in this
           browser unless noted.
         </p>
       </div>
@@ -74,6 +75,11 @@ export default function SettingsPage(): React.ReactElement {
         <h2 style={h2}>4 — Branding (caption color &amp; logo)</h2>
         <p style={sub}>Caption font color and the logo shown on your first image.</p>
         <SettingsBranding />
+      </div>
+      <div aria-label="5 — Voice (Speechify narration)" style={{ display: "grid", gap: 12 }}>
+        <h2 style={h2}>5 — Voice (Speechify narration)</h2>
+        <p style={sub}>Spoken narration voice for rendered videos — the API key stays on the server.</p>
+        <SettingsSpeechify />
       </div>
       <p style={{ color: "#808080", fontSize: 13, margin: 0, lineHeight: 1.6 }}>
         Keys are sent per request via POST body / Authorization header only — never in URLs —

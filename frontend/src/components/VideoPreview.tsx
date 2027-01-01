@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   VIDEO_STATUS_POLL_INTERVAL_MS,
   fetchVideoStatus,
@@ -13,6 +13,14 @@ import {
   loadBrandingSettings,
 } from "../lib/branding";
 import { isRateLimitedMessage } from "../lib/errors";
+import {
+  DEFAULT_SPEECHIFY_VOICE,
+  fetchSpeechifyStatus,
+  readNarrationAudioEnabled,
+  readStoredSpeechifyVoice,
+  storeNarrationAudioEnabled,
+  storeSpeechifyVoice,
+} from "../lib/speechify";
 import type { RenderSceneInput } from "../lib/render";
 import ErrorAlert from "./ErrorAlert";
 import SceneCaptionCanvas from "./SceneCaptionCanvas";
@@ -80,6 +88,19 @@ export interface VideoPreviewProps {
    * startRender.
    */
   logoDataUrl?: string | null;
+  /**
+   * Spoken narration on/off. Explicit value wins (explicit `false` must NOT
+   * fall back); `undefined` falls back to the stored preference, refreshed
+   * on mount. Forwarded to startRender.
+   */
+  narrationAudio?: boolean;
+  /**
+   * Speechify voice id for narration. Explicit value wins; `undefined`
+   * falls back to the stored voice, refreshed on mount.
+   */
+  voiceId?: string;
+  /** Notified (with the resolved values) when the user toggles narration/voice here. */
+  onNarrationChange?: (enabled: boolean, voiceId: string) => void;
 }
 
 const TERMINAL_STATUSES = new Set(["done", "failed"]);
@@ -150,6 +171,9 @@ export default function VideoPreview({
   onVideoUrl,
   captionColor,
   logoDataUrl,
+  narrationAudio,
+  voiceId,
+  onNarrationChange,
 }: VideoPreviewProps) {
   const horizontal = aspect === "1920x1080";
   const stills = Array.isArray(images)
@@ -205,6 +229,130 @@ export default function VideoPreview({
     captionColor !== undefined ? captionColor : storedBranding.captionColor;
   const resolvedLogoDataUrl =
     logoDataUrl !== undefined ? logoDataUrl : storedBranding.logoDataUrl;
+
+  // Narration defaults (on/off + voice) from stored prefs: loaded on mount
+  // like branding above. An explicit prop wins (explicit `false` must NOT
+  // fall back — only `undefined` does); a local toggle here overrides until
+  // the parent syncs the prop back via onNarrationChange.
+  const [storedNarrationEnabled, setStoredNarrationEnabled] =
+    useState<boolean>(() => {
+      try {
+        return readNarrationAudioEnabled();
+      } catch {
+        return false;
+      }
+    });
+  const [storedVoiceId, setStoredVoiceId] = useState<string>(() => {
+    try {
+      return readStoredSpeechifyVoice();
+    } catch {
+      return DEFAULT_SPEECHIFY_VOICE;
+    }
+  });
+  const [localNarrationEnabled, setLocalNarrationEnabled] = useState<boolean | null>(null);
+  const [localVoiceId, setLocalVoiceId] = useState<string | null>(null);
+  const [speechifyVoices, setSpeechifyVoices] = useState<
+    { id: string; label: string; locale?: string; gender?: string }[]
+  >([]);
+  const [speechifyDefaultVoice, setSpeechifyDefaultVoice] = useState<string>(
+    DEFAULT_SPEECHIFY_VOICE,
+  );
+  const [speechifyConfigured, setSpeechifyConfigured] = useState<boolean | null>(null);
+
+  // Parent prop became explicit again → local override is superseded.
+  useEffect(() => {
+    setLocalNarrationEnabled(null);
+  }, [narrationAudio]);
+  useEffect(() => {
+    setLocalVoiceId(null);
+  }, [voiceId]);
+
+  // Refresh stored prefs on mount and load the server voice list once.
+  useEffect(() => {
+    try {
+      setStoredNarrationEnabled(readNarrationAudioEnabled());
+    } catch {
+      // Keep last-known/default; preview must never break.
+    }
+    try {
+      setStoredVoiceId(readStoredSpeechifyVoice());
+    } catch {
+      // Keep last-known/default voice.
+    }
+    const controller = new AbortController();
+    fetchSpeechifyStatus(controller.signal)
+      .then((status) => {
+        if (controller.signal.aborted) return;
+        setSpeechifyVoices(Array.isArray(status.voices) ? status.voices : []);
+        if (status.defaultVoice) setSpeechifyDefaultVoice(status.defaultVoice);
+        setSpeechifyConfigured(status.configured === true);
+      })
+      .catch(() => {
+        // fetchSpeechifyStatus never throws per contract; stay silent.
+      });
+    return () => controller.abort();
+  }, []);
+
+  const resolvedNarrationAudio =
+    localNarrationEnabled ??
+    (narrationAudio !== undefined ? narrationAudio : storedNarrationEnabled);
+  const resolvedVoiceId =
+    localVoiceId ??
+    (voiceId !== undefined
+      ? voiceId
+      : storedVoiceId || speechifyDefaultVoice || DEFAULT_SPEECHIFY_VOICE);
+
+  const voiceOptions = useMemo(() => {
+    const options: { id: string; label: string; locale?: string; gender?: string }[] = [];
+    const seen = new Set<string>();
+    for (const voice of speechifyVoices) {
+      if (!voice || typeof voice.id !== "string" || voice.id.length === 0) continue;
+      if (seen.has(voice.id)) continue;
+      seen.add(voice.id);
+      options.push(voice);
+    }
+    // Ensure the current value is selectable even if the server list omits it
+    // (e.g. unconfigured server, or a stored voice no longer listed).
+    if (resolvedVoiceId && !seen.has(resolvedVoiceId)) {
+      seen.add(resolvedVoiceId);
+      options.push({ id: resolvedVoiceId, label: resolvedVoiceId });
+    }
+    if (speechifyDefaultVoice && !seen.has(speechifyDefaultVoice)) {
+      options.push({ id: speechifyDefaultVoice, label: speechifyDefaultVoice });
+    }
+    return options;
+  }, [speechifyVoices, resolvedVoiceId, speechifyDefaultVoice]);
+
+  const handleNarrationEnabledChange = useCallback(
+    (next: boolean) => {
+      setLocalNarrationEnabled(next);
+      setStoredNarrationEnabled(next);
+      try {
+        storeNarrationAudioEnabled(next);
+      } catch {
+        // Storage unavailable — in-memory state above still applies.
+      }
+      onNarrationChange?.(next, resolvedVoiceId);
+    },
+    [onNarrationChange, resolvedVoiceId],
+  );
+
+  const handleVoiceChange = useCallback(
+    (next: string) => {
+      if (!next) return;
+      setLocalVoiceId(next);
+      setStoredVoiceId(next);
+      try {
+        storeSpeechifyVoice(next);
+      } catch {
+        // Storage unavailable — in-memory state above still applies.
+      }
+      onNarrationChange?.(resolvedNarrationAudio, next);
+    },
+    [onNarrationChange, resolvedNarrationAudio],
+  );
+
+  const narrationSelectId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 
   const applyUpdate = useCallback(
     (nextStatus: string, nextUrl: string | null, message: string | null) => {
@@ -342,6 +490,8 @@ export default function VideoPreview({
         // matches what the user sees (caption color + first-scene logo).
         captionColor: resolvedCaptionColor,
         logoDataUrl: resolvedLogoDataUrl,
+        narrationAudio: resolvedNarrationAudio,
+        voiceId: resolvedVoiceId,
         onProgress: (value) => setProgress(value),
       });
       setProgress(100);
@@ -373,6 +523,8 @@ export default function VideoPreview({
     stills,
     resolvedCaptionColor,
     resolvedLogoDataUrl,
+    resolvedNarrationAudio,
+    resolvedVoiceId,
   ]);
 
   // Optional auto-start (wizard "Render on entering step" flows).
@@ -513,6 +665,48 @@ export default function VideoPreview({
         autoRetry={error !== null && isRateLimitedMessage(error)}
       />
 
+      {/* Narration: shown whenever the Render button shows. */}
+      {!showFinalVideo && !polling && (
+        <div className="vm-vp-narration">
+          <label className="vm-vp-narration-check" htmlFor={`${narrationSelectId}-check`}>
+            <input
+              id={`${narrationSelectId}-check`}
+              type="checkbox"
+              checked={resolvedNarrationAudio}
+              onChange={(event) =>
+                handleNarrationEnabledChange(event.target.checked)
+              }
+              aria-label="Add spoken narration"
+            />
+            <span>Add spoken narration</span>
+          </label>
+          <label className="vm-vp-narration-voice" htmlFor={narrationSelectId}>
+            <span>Voice</span>
+            <select
+              id={narrationSelectId}
+              className="vm-vp-narration-select"
+              value={resolvedVoiceId}
+              disabled={!resolvedNarrationAudio}
+              onChange={(event) => handleVoiceChange(event.target.value)}
+              aria-label="Narration voice"
+            >
+              {voiceOptions.map((voice) => (
+                <option key={voice.id} value={voice.id}>
+                  {voice.label}
+                  {voice.locale ? ` (${voice.locale})` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          {speechifyConfigured === false && (
+            <p className="vm-vp-narration-hint" role="status">
+              Voice narration needs SPEECHIFY_API_KEY on the server — see
+              Settings → Voice. Render still works silently.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* One clear Download when done; re-render stays secondary. */}
       <div className="vm-vp-actions">
         {!showFinalVideo && !polling && (
@@ -601,6 +795,14 @@ a.vm-vp-primary:hover, button.vm-vp-primary:hover { background: #fff; color: #00
 .vm-vp-btn { background: #1A1A1A; color: #B8B8B8; border: 1px solid #2A2A2A; border-radius: 8px; padding: 0.65rem 1.1rem; min-height: 44px; min-width: 44px; cursor: pointer; font-size: 1rem; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 a.vm-vp-btn:hover, button.vm-vp-btn:hover { border-color: #D4D4D4; color: #D4D4D4; }
 .vm-vp-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.vm-vp-narration { display: grid; gap: 0.4rem; background: #1A1A1A; border: 1px solid #2A2A2A; border-radius: 8px; padding: 0.4rem 0.8rem; }
+.vm-vp-narration-check { min-height: 44px; display: flex; align-items: center; gap: 0.6rem; cursor: pointer; color: #B8B8B8; font-size: 0.95rem; }
+.vm-vp-narration-check input { width: 20px; height: 20px; accent-color: #D4D4D4; flex-shrink: 0; }
+.vm-vp-narration-voice { min-height: 44px; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; color: #B8B8B8; font-size: 0.95rem; }
+.vm-vp-narration-select { min-height: 44px; flex: 1 1 180px; min-width: 0; background: #000; color: #B8B8B8; border: 1px solid #2A2A2A; border-radius: 8px; padding: 0.55rem 0.7rem; font-size: 1rem; }
+.vm-vp-narration-select:disabled { opacity: 0.5; cursor: not-allowed; }
+.vm-vp-narration-check:focus-visible, .vm-vp-narration-select:focus-visible, .vm-vp-narration-check input:focus-visible { outline: 2px solid #D4D4D4; outline-offset: 2px; }
+.vm-vp-narration-hint { color: #808080; font-size: 0.85rem; margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 @media (min-width: 640px) { .vm-vp.vertical .vm-vp-frame { max-width: 400px; } }
 @media (prefers-reduced-motion: reduce) { .vm-vp-kenburns { animation: none; } .vm-vp-progress-fill { transition: none; } .vm-vp-skeleton { animation: none; } }
 `;

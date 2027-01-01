@@ -25,6 +25,7 @@ Full builder instructions: see `AI_EXECUTION_PLAN.md` (6-stage plan + file struc
 | Supabase project | cloud (free tier OK) | dashboard URL + anon key |
 | OpenRouter API key | per user, via Settings UI | `https://openrouter.ai/keys` |
 | Cloudflare Account ID + API token | server-only, via `frontend/.env.local` | `dash.cloudflare.com` → Workers AI → Use REST API |
+| Speechify API key (optional narration voice) | server-only, via `frontend/.env.local` | `https://platform.speechify.ai/api-keys` |
 | Modern browser | Chrome/Edge/Firefox/Safari (recent) | records Canvas + MediaRecorder MP4 |
 
 ## Quick start (fresh clone — no backend steps)
@@ -96,6 +97,8 @@ Real `.env.local` is never committed (see root `.gitignore` + `frontend/.gitigno
 | `frontend/.env.local` | `SUPABASE_SERVICE_ROLE_KEY` (server-only, optional) | Route Handler key only, never expose to browser |
 | `frontend/.env.local` | `CLOUDFLARE_ACCOUNT_ID` (server-only, required for images) | Cloudflare Account ID (dash → Workers AI → Use REST API). Never `NEXT_PUBLIC_` |
 | `frontend/.env.local` | `CLOUDFLARE_API_TOKEN` (server-only, required for images) | Workers AI token (Read + Edit). Never expose to browser |
+| `frontend/.env.local` | `SPEECHIFY_API_KEY` (server-only, optional) | Speechify TTS key for spoken narration (`POST /api/speak` proxy; without it renders stay silent). Never `NEXT_PUBLIC_` |
+| `frontend/.env.local` | `SPEECHIFY_VOICE_ID` (server-only, optional) | Default Speechify voice id (default `geffen_32`); per-user choice in the browser overrides it |
 
 > No `NEXT_PUBLIC_API_URL` — API calls go to same-origin Next.js Route
 > Handlers (`/api/*`), not a Laravel backend.
@@ -125,7 +128,12 @@ Real `.env.local` is never committed (see root `.gitignore` + `frontend/.gitigno
    needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` server-side) →
    CSS Ken Burns instant preview → **Render** (Canvas + MediaRecorder
    Ken Burns + captions, progress in
-   the Render panel).
+   the Render panel). With **Add spoken narration** on (default) each
+   scene's written narration is synthesized via Speechify
+   (`POST /api/speak`, server-only `SPEECHIFY_API_KEY`, voice picker on
+   the Video step / Settings → Voice with a sample player) and muxed into
+   the MP4 per scene; a failed scene renders silent instead of failing,
+   and unchecking it restores the silent render.
 5. **Download** — History page lists videos with `<video>` preview (black/grey,
    `preload="metadata"`), **Download** MP4, Delete, Regenerate single bad scene
    without full rebuild (logged `model_id`, `prompts`, `seeds`, `image_urls`, `durations`).
@@ -137,6 +145,7 @@ Real `.env.local` is never committed (see root `.gitignore` + `frontend/.gitigno
 | `Model list failed (...)` | Route Handler unreachable? Frontend falls back to `https://openrouter.ai/api/v1/models` directly. Check network, click Retry. |
 | `Invalid API key (401)` / OpenRouter 401 | Settings → re-paste key → Test → Save. Generation uses the new key immediately via `Authorization: Bearer`. Server never logs full keys. |
 | `Cloudflare timed out` / `Cloudflare busy, retrying scene 2/5...` | Service busy. Auto-retries (2s→4s→8s), then per-scene **Retry** resumes missing scenes only (downloaded stills are kept; `uploads/` custom pictures are never overwritten). Same seed+prompt+model reproduces the image; Regen-image assigns a new seed. If you see "Cloudflare is not configured", add `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` to `frontend/.env.local` and restart (Settings → Cloudflare shows status). |
+| Video renders silent / `Voice narration needs SPEECHIFY_API_KEY...` | Speechify not configured server-side, or narration scenes failed to synthesize (that scene stays silent). Add `SPEECHIFY_API_KEY` to `frontend/.env.local` (server-only) and restart; check Settings → Voice status + sample. |
 | `Video engine failed to start` | Recording could not start (unsupported browser, backgrounded tab, or low memory). Use a recent Chrome/Edge/Safari, keep the tab open and visible, reload, tap Retry. No COOP/COEP headers — do not add them. |
 | `Please describe your video idea first.` (422) | Empty topic — fill the words field. Validation errors highlight the field, never a bare 500. |
 | `npm run lint` → `'next' is not recognized` | `node_modules/` missing. Run `cd frontend && npm install`. Note: repo has no eslint config yet — `next lint` will prompt to set one up on first run. |
