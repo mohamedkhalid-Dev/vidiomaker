@@ -16,8 +16,10 @@ import { isRateLimitedMessage } from "../lib/errors";
 import {
   DEFAULT_SPEECHIFY_VOICE,
   fetchSpeechifyStatus,
+  readAdvanceOnAudioEnd,
   readNarrationAudioEnabled,
   readStoredSpeechifyVoice,
+  storeAdvanceOnAudioEnd,
   storeNarrationAudioEnabled,
   storeSpeechifyVoice,
 } from "../lib/speechify";
@@ -95,12 +97,21 @@ export interface VideoPreviewProps {
    */
   narrationAudio?: boolean;
   /**
+   * Advance each scene/page when its narration audio finishes playing
+   * instead of after the fixed per-scene duration. Explicit value wins;
+   * `undefined` falls back to the stored preference (default off).
+   * Forwarded to startRender; inert while narration audio is off.
+   */
+  advanceOnAudioEnd?: boolean;
+  /**
    * Speechify voice id for narration. Explicit value wins; `undefined`
    * falls back to the stored voice, refreshed on mount.
    */
   voiceId?: string;
   /** Notified (with the resolved values) when the user toggles narration/voice here. */
   onNarrationChange?: (enabled: boolean, voiceId: string) => void;
+  /** Notified when the user toggles advance-on-audio-end here. */
+  onAdvanceOnAudioEndChange?: (enabled: boolean) => void;
 }
 
 const TERMINAL_STATUSES = new Set(["done", "failed"]);
@@ -172,8 +183,10 @@ export default function VideoPreview({
   captionColor,
   logoDataUrl,
   narrationAudio,
+  advanceOnAudioEnd,
   voiceId,
   onNarrationChange,
+  onAdvanceOnAudioEndChange,
 }: VideoPreviewProps) {
   const horizontal = aspect === "1920x1080";
   const stills = Array.isArray(images)
@@ -251,6 +264,18 @@ export default function VideoPreview({
   });
   const [localNarrationEnabled, setLocalNarrationEnabled] = useState<boolean | null>(null);
   const [localVoiceId, setLocalVoiceId] = useState<string | null>(null);
+  // Advance-on-audio-end follows the same explicit-prop > local > stored
+  // resolution as narration above (stored default is OFF — opt-in only).
+  const [storedAdvanceOnAudioEnd, setStoredAdvanceOnAudioEnd] =
+    useState<boolean>(() => {
+      try {
+        return readAdvanceOnAudioEnd();
+      } catch {
+        return false;
+      }
+    });
+  const [localAdvanceOnAudioEnd, setLocalAdvanceOnAudioEnd] =
+    useState<boolean | null>(null);
   const [speechifyVoices, setSpeechifyVoices] = useState<
     { id: string; label: string; locale?: string; gender?: string }[]
   >([]);
@@ -266,6 +291,9 @@ export default function VideoPreview({
   useEffect(() => {
     setLocalVoiceId(null);
   }, [voiceId]);
+  useEffect(() => {
+    setLocalAdvanceOnAudioEnd(null);
+  }, [advanceOnAudioEnd]);
 
   // Refresh stored prefs on mount and load the server voice list once.
   useEffect(() => {
@@ -278,6 +306,11 @@ export default function VideoPreview({
       setStoredVoiceId(readStoredSpeechifyVoice());
     } catch {
       // Keep last-known/default voice.
+    }
+    try {
+      setStoredAdvanceOnAudioEnd(readAdvanceOnAudioEnd());
+    } catch {
+      // Keep last-known/default (off); preview must never break.
     }
     const controller = new AbortController();
     fetchSpeechifyStatus(controller.signal)
@@ -301,6 +334,9 @@ export default function VideoPreview({
     (voiceId !== undefined
       ? voiceId
       : storedVoiceId || speechifyDefaultVoice || DEFAULT_SPEECHIFY_VOICE);
+  const resolvedAdvanceOnAudioEnd =
+    localAdvanceOnAudioEnd ??
+    (advanceOnAudioEnd !== undefined ? advanceOnAudioEnd : storedAdvanceOnAudioEnd);
 
   const voiceOptions = useMemo(() => {
     const options: { id: string; label: string; locale?: string; gender?: string }[] = [];
@@ -350,6 +386,20 @@ export default function VideoPreview({
       onNarrationChange?.(resolvedNarrationAudio, next);
     },
     [onNarrationChange, resolvedNarrationAudio],
+  );
+
+  const handleAdvanceOnAudioEndChange = useCallback(
+    (next: boolean) => {
+      setLocalAdvanceOnAudioEnd(next);
+      setStoredAdvanceOnAudioEnd(next);
+      try {
+        storeAdvanceOnAudioEnd(next);
+      } catch {
+        // Storage unavailable — in-memory state above still applies.
+      }
+      onAdvanceOnAudioEndChange?.(next);
+    },
+    [onAdvanceOnAudioEndChange],
   );
 
   const narrationSelectId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -491,6 +541,7 @@ export default function VideoPreview({
         captionColor: resolvedCaptionColor,
         logoDataUrl: resolvedLogoDataUrl,
         narrationAudio: resolvedNarrationAudio,
+        advanceOnAudioEnd: resolvedAdvanceOnAudioEnd,
         voiceId: resolvedVoiceId,
         onProgress: (value) => setProgress(value),
       });
@@ -524,6 +575,7 @@ export default function VideoPreview({
     resolvedCaptionColor,
     resolvedLogoDataUrl,
     resolvedNarrationAudio,
+    resolvedAdvanceOnAudioEnd,
     resolvedVoiceId,
   ]);
 
@@ -680,6 +732,32 @@ export default function VideoPreview({
             />
             <span>Add spoken narration</span>
           </label>
+          <label
+            className={
+              resolvedNarrationAudio
+                ? "vm-vp-narration-check"
+                : "vm-vp-narration-check vm-vp-narration-check-disabled"
+            }
+            htmlFor={`${narrationSelectId}-advance`}
+          >
+            <input
+              id={`${narrationSelectId}-advance`}
+              type="checkbox"
+              checked={resolvedAdvanceOnAudioEnd}
+              disabled={!resolvedNarrationAudio}
+              onChange={(event) =>
+                handleAdvanceOnAudioEndChange(event.target.checked)
+              }
+              aria-label="Advance to the next scene when its narration audio ends"
+            />
+            <span>Advance to next scene when its audio ends</span>
+          </label>
+          {resolvedNarrationAudio && resolvedAdvanceOnAudioEnd && (
+            <p className="vm-vp-narration-hint" role="status">
+              Each scene stays on screen until its narration finishes playing,
+              then moves on. Scenes without audio keep their set length.
+            </p>
+          )}
           <label className="vm-vp-narration-voice" htmlFor={narrationSelectId}>
             <span>Voice</span>
             <select
@@ -802,6 +880,7 @@ a.vm-vp-btn:hover, button.vm-vp-btn:hover { border-color: #D4D4D4; color: #D4D4D
 .vm-vp-narration-select { min-height: 44px; flex: 1 1 180px; min-width: 0; background: #000; color: #B8B8B8; border: 1px solid #2A2A2A; border-radius: 8px; padding: 0.55rem 0.7rem; font-size: 1rem; }
 .vm-vp-narration-select:disabled { opacity: 0.5; cursor: not-allowed; }
 .vm-vp-narration-check:focus-visible, .vm-vp-narration-select:focus-visible, .vm-vp-narration-check input:focus-visible { outline: 2px solid #D4D4D4; outline-offset: 2px; }
+.vm-vp-narration-check-disabled { opacity: 0.5; cursor: not-allowed; }
 .vm-vp-narration-hint { color: #808080; font-size: 0.85rem; margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 @media (min-width: 640px) { .vm-vp.vertical .vm-vp-frame { max-width: 400px; } }
 @media (prefers-reduced-motion: reduce) { .vm-vp-kenburns { animation: none; } .vm-vp-progress-fill { transition: none; } .vm-vp-skeleton { animation: none; } }

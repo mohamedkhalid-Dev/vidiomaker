@@ -21,6 +21,7 @@
 
 export const SPEECHIFY_VOICE_STORAGE_KEY = "vidiomaker.speechify_voice";
 export const SPEECHIFY_NARRATION_STORAGE_KEY = "vidiomaker.narration_audio";
+export const ADVANCE_ON_AUDIO_END_STORAGE_KEY = "vidiomaker.advance_on_audio_end";
 export const DEFAULT_SPEECHIFY_VOICE = "geffen_32";
 export const MAX_NARRATION_CHARS = 2000;
 
@@ -113,6 +114,20 @@ export function readNarrationAudioEnabled(): boolean {
 /** Persist the narration-audio opt-out flag. */
 export function storeNarrationAudioEnabled(enabled: boolean): void {
   writeStorageKey(SPEECHIFY_NARRATION_STORAGE_KEY, enabled ? "1" : "0");
+}
+
+/**
+ * Advance-on-audio-end flag ("1"/"0"); defaults FALSE when unset — this is
+ * an opt-in alternative to the fixed per-scene duration, so existing renders
+ * keep their timing until the user turns it on. SSR-safe false.
+ */
+export function readAdvanceOnAudioEnd(): boolean {
+  return readStorageKey(ADVANCE_ON_AUDIO_END_STORAGE_KEY) === "1";
+}
+
+/** Persist the advance-on-audio-end flag. */
+export function storeAdvanceOnAudioEnd(enabled: boolean): void {
+  writeStorageKey(ADVANCE_ON_AUDIO_END_STORAGE_KEY, enabled ? "1" : "0");
 }
 
 /* ------------------------------ status ------------------------------ */

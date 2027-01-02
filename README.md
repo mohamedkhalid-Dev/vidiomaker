@@ -129,11 +129,14 @@ Real `.env.local` is never committed (see root `.gitignore` + `frontend/.gitigno
    CSS Ken Burns instant preview → **Render** (Canvas + MediaRecorder
    Ken Burns + captions, progress in
    the Render panel). With **Add spoken narration** on (default) each
-   scene's written narration is synthesized via Speechify
-   (`POST /api/speak`, server-only `SPEECHIFY_API_KEY`, voice picker on
-   the Video step / Settings → Voice with a sample player) and muxed into
-   the MP4 per scene; a failed scene renders silent instead of failing,
-   and unchecking it restores the silent render.
+    scene's written narration is synthesized via Speechify
+    (`POST /api/speak`, server-only `SPEECHIFY_API_KEY`, voice picker on
+    the Video step / Settings → Voice with a sample player) and muxed into
+    the MP4 per scene; a failed scene renders silent instead of failing,
+    and unchecking it restores the silent render. The **Advance to next
+    scene when its audio ends** option (Video step / Settings → Voice,
+    off by default) holds each scene until its own narration finishes
+    playing, then moves on — scenes without audio keep their set length.
 5. **Download** — History page lists videos with `<video>` preview (black/grey,
    `preload="metadata"`), **Download** MP4, Delete, Regenerate single bad scene
    without full rebuild (logged `model_id`, `prompts`, `seeds`, `image_urls`, `durations`).

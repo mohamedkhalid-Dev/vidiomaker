@@ -71,6 +71,14 @@ export interface RenderVideoClientOptions {
   aspect?: RenderAspect;
   /** Optional per-scene/index-aligned TTS MP3 URLs (WebAudio mux, best-effort). */
   audioUrls?: string[];
+  /**
+   * When true, each scene/page stays on screen until its own narration
+   * audio has finished playing, then advances — the decoded buffer length
+   * replaces the fixed per-scene duration for that scene. Scenes with no
+   * audio (narration off, empty text, or failed synthesis) keep their
+   * configured duration. Default false (fixed durations, legacy timing).
+   */
+  advanceOnAudioEnd?: boolean;
   signal?: AbortSignal;
   /** 0–100 render progress (decode ≈ 2–10, capture ≈ 10–95, finalize ≈ 96–100). */
   onProgress?: (progress: number) => void;
@@ -120,6 +128,46 @@ export function clampDuration(value: unknown): number {
   const n = typeof value === "number" && Number.isFinite(value) ? value : NaN;
   if (Number.isNaN(n)) return DEFAULT_SCENE_DURATION;
   return Math.min(30, Math.max(1, Math.round(n)));
+}
+
+/**
+ * Upper bound for an audio-driven scene. A long narration can legitimately
+ * exceed the 30 s configured cap, so the audio path allows up to 5 minutes
+ * (the 2000-char synthesis cap stays well under this in practice); beyond
+ * that the page is held at this length instead of blocking the render.
+ */
+export const MAX_AUDIO_SCENE_DURATION_SECONDS = 300;
+/** Floor so a sub-frame audio blip still records at least a few frames. */
+export const MIN_AUDIO_SCENE_DURATION_SECONDS = 0.1;
+
+/**
+ * Effective on-screen time for one scene. Pure.
+ *
+ * With `advanceOnAudioEnd` on AND a usable audio length, the audio length
+ * wins (the page advances exactly when its audio finishes — earlier or
+ * later than the configured time). In every other case — option off, no
+ * audio for this scene, failed synthesis, invalid length — the configured
+ * per-scene duration (clampDuration) is the fallback, so the existing
+ * "set the time for each scene" behavior is untouched.
+ */
+export function sceneDurationForAudio(
+  configuredDuration: unknown,
+  audioDurationSeconds: number | null | undefined,
+  advanceOnAudioEnd: boolean | undefined,
+): number {
+  const fallback = clampDuration(configuredDuration);
+  if (advanceOnAudioEnd !== true) return fallback;
+  if (
+    typeof audioDurationSeconds !== "number" ||
+    !Number.isFinite(audioDurationSeconds) ||
+    audioDurationSeconds <= 0
+  ) {
+    return fallback;
+  }
+  return Math.min(
+    MAX_AUDIO_SCENE_DURATION_SECONDS,
+    Math.max(MIN_AUDIO_SCENE_DURATION_SECONDS, audioDurationSeconds),
+  );
 }
 
 /**
@@ -918,7 +966,10 @@ export async function renderVideoClient(
   const height = aspect === "1920x1080" ? 1080 : 1920;
   const count = scenes.length;
   const durations = scenes.map((s) => clampDuration(s?.duration));
-  const totalDuration = durations.reduce((a, b) => a + b, 0);
+  // Recomputed below once the scene audio is decoded: with
+  // advanceOnAudioEnd, a scene's on-screen time is its audio length, so
+  // progress must be measured against the effective (audio-driven) total.
+  let totalDuration = durations.reduce((a, b) => a + b, 0);
   // User caption color, normalized once (invalid/omitted = white); every
   // caption draw in this render passes it through.
   const captionColor = normalizeCaptionColor(options.captionColor);
@@ -1043,6 +1094,18 @@ export async function renderVideoClient(
     // 4. Capture stream (+ best-effort WebAudio scene audio).
     const captureStream = canvas.captureStream(RENDER_FPS);
     const audio = await prepareSceneAudio(options.audioUrls);
+    // Effective per-scene times: when advanceOnAudioEnd is on, a scene with
+    // decoded audio is held until that audio ends (sceneDurationForAudio);
+    // silent/failed scenes keep their configured duration. Buffers are
+    // index-aligned, so scene i always gets its OWN audio length.
+    const effectiveDurations = durations.map((configured, i) =>
+      sceneDurationForAudio(
+        configured,
+        audio.buffers[i]?.duration,
+        options.advanceOnAudioEnd,
+      ),
+    );
+    totalDuration = effectiveDurations.reduce((a, b) => a + b, 0);
     if (
       (options.audioUrls ?? []).some(
         (u) => typeof u === "string" && u.trim().length > 0,
@@ -1137,7 +1200,10 @@ export async function renderVideoClient(
 
       for (let i = 0; i < count; i += 1) {
         const sceneStart = performance.now();
-        const duration = durations[i];
+        // Audio-driven when advanceOnAudioEnd is on: this loop breaks when
+        // the elapsed time reaches the audio length, i.e. the page advances
+        // as soon as its narration has finished playing.
+        const duration = effectiveDurations[i];
         // Start this scene's TTS (if any) in sync with its capture window.
         const buf = audio.buffers[i];
         if (buf && audio.context && audio.destination) {

@@ -29,6 +29,7 @@ import {
 } from "./textLayout";
 import {
   cleanNarrationText,
+  readAdvanceOnAudioEnd,
   readStoredSpeechifyVoice,
   revokeNarrationAudioUrls,
   synthesizeSceneNarrations,
@@ -935,6 +936,15 @@ export interface StartRenderOptions {
    * silent legacy render (no speech requests at all).
    */
   narrationAudio?: boolean;
+  /**
+   * Advance each scene/page when its narration audio finishes instead of
+   * after the fixed per-scene duration (scenes without audio keep their
+   * configured duration). Explicit value wins; omitted falls back to the
+   * stored preference (Settings / Video step toggle, default off), so
+   * History Regenerate honors the same choice. Has no effect when there is
+   * no narration audio.
+   */
+  advanceOnAudioEnd?: boolean;
   /** Speechify voice id for narration synthesis (stored voice by default). */
   voiceId?: string;
   /** Optional language hint forwarded to /api/speak for narration. */
@@ -1048,6 +1058,7 @@ export async function startRender(
       scenes,
       aspect: options.aspect ?? "1080x1920",
       audioUrls: effectiveAudioUrls,
+      advanceOnAudioEnd: options.advanceOnAudioEnd ?? readAdvanceOnAudioEnd(),
       signal: options.signal,
       onProgress: pushProgress,
       captionColor: options.captionColor ?? branding?.captionColor,

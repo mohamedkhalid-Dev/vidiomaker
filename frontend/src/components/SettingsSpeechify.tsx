@@ -4,8 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_SPEECHIFY_VOICE,
   fetchSpeechifyStatus,
+  readAdvanceOnAudioEnd,
   readNarrationAudioEnabled,
   readStoredSpeechifyVoice,
+  storeAdvanceOnAudioEnd,
   storeNarrationAudioEnabled,
   storeSpeechifyVoice,
   synthesizeNarration,
@@ -49,6 +51,13 @@ export default function SettingsSpeechify(): React.ReactElement {
       return DEFAULT_SPEECHIFY_VOICE;
     }
   });
+  const [advanceOnAudioEnd, setAdvanceOnAudioEnd] = useState<boolean>(() => {
+    try {
+      return readAdvanceOnAudioEnd();
+    } catch {
+      return false;
+    }
+  });
   const [note, setNote] = useState<string | null>(null);
   const [sampleUrl, setSampleUrl] = useState<string | null>(null);
   const [sampleBusy, setSampleBusy] = useState(false);
@@ -80,6 +89,11 @@ export default function SettingsSpeechify(): React.ReactElement {
       if (stored) setVoiceId(stored);
     } catch {
       // Storage unavailable — default stands.
+    }
+    try {
+      setAdvanceOnAudioEnd(readAdvanceOnAudioEnd());
+    } catch {
+      // Storage unavailable — default (off) stands.
     }
     const controller = new AbortController();
     void check(controller.signal);
@@ -141,6 +155,24 @@ export default function SettingsSpeechify(): React.ReactElement {
         next
           ? "Narration on for this session (could not save)."
           : "Narration off for this session (could not save).",
+      );
+    }
+  }
+
+  function handleAdvanceOnAudioEndChange(next: boolean): void {
+    setAdvanceOnAudioEnd(next);
+    try {
+      storeAdvanceOnAudioEnd(next);
+      setNote(
+        next
+          ? "Saved — each scene will stay on screen until its narration audio ends."
+          : "Saved — scenes use their fixed set length again.",
+      );
+    } catch {
+      setNote(
+        next
+          ? "Advance-on-audio-end on for this session (could not save)."
+          : "Advance-on-audio-end off for this session (could not save).",
       );
     }
   }
@@ -307,6 +339,37 @@ export default function SettingsSpeechify(): React.ReactElement {
           />
           Add spoken narration to renders
         </label>
+        <label
+          htmlFor="speechify-advance-on-audio-end"
+          style={{
+            minHeight: 44,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            cursor: enabled ? "pointer" : "not-allowed",
+            opacity: enabled ? 1 : 0.5,
+            fontSize: 14,
+            color: THEME.heading,
+          }}
+        >
+          <input
+            id="speechify-advance-on-audio-end"
+            type="checkbox"
+            checked={advanceOnAudioEnd}
+            disabled={!enabled}
+            onChange={(event) => handleAdvanceOnAudioEndChange(event.target.checked)}
+            aria-label="Advance to the next scene when its narration audio ends"
+            style={{ width: 20, height: 20, accentColor: "#D4D4D4", flexShrink: 0 }}
+          />
+          Advance to next scene when its audio ends
+        </label>
+        {enabled && advanceOnAudioEnd ? (
+          <p style={{ color: THEME.muted, margin: 0, fontSize: 13, lineHeight: 1.5 }}>
+            Each scene stays on screen until its narration finishes playing,
+            then moves on — instead of the fixed seconds per scene. Scenes
+            without audio keep their set length.
+          </p>
+        ) : null}
         <label htmlFor="speechify-voice" style={{ fontSize: 14, color: THEME.heading }}>
           Voice
         </label>
